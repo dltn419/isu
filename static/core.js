@@ -21,7 +21,13 @@ async function setDayReady(v){
 function head(){let a=S.role==='admin';let room=S.room;return `<header><div class="logo">◈ 24일</div><div class="flex"><span class="badge">${esc(room.name)} · ${esc(room.code)}</span><span class="hide-mobile muted small">${a?'🧑‍🏫 교사':esc(S.player.name)} · ${daytext(room.day)}</span><button class="btn ghost sm" onclick="logout()">로그아웃</button></div></header><main><div class="flex wrap" style="margin-bottom:18px"><div><div class="muted small">${daytext(room.day)} / 총 24일</div><h1>${a?'교사 운영센터':'안녕하세요, '+esc(S.player.name)+'님 👋'}</h1></div><span class="badge">${room.phase==='trading'?'● 거래 중':room.phase==='closed'?'■ 장 마감':'✓ 게임 종료'}</span></div><div class="nav">${(a?[['home','운영 현황'],['preview','학생 화면'],['players','학생 관리'],['news','시장 뉴스'],['orders','주문 내역'],['admin','진행·설정']]:[['home','홈'],['market','투자시장'],['bank','은행'],['portfolio','내 자산'],['news','뉴스'],['orders','주문·기록']]).map(([k,v])=>`<button onclick="go('${k}')" class="${tab===k?'active':''}">${v}</button>`).join('')}</div>${a?'':dayFinishPanel()}<div id="page"></div></main>`}
 function logout(){token='';S=null;localStorage.removeItem('haru_token');render()}
 function go(k){if(S?.role==='admin'&&tab==='preview'&&['home','market','detail','bank','portfolio','orders','news'].includes(k)){previewTab=k}else{tab=k}render();window.scrollTo({top:0,behavior:'smooth'})}
-function asset(id){return S.assets.find(x=>x.id===id)}
+const assetsById=new WeakMap();
+function asset(id){
+ const assets=S.assets;
+ let index=assetsById.get(assets);
+ if(!index){index=new Map(assets.map(a=>[a.id,a]));assetsById.set(assets,index)}
+ return index.get(id);
+}
 function pricecell(a){return `<div class="right"><b>${money(a.price)}</b><div class="small ${a.change>=0?'up':'down'}">${a.change>=0?'▲':'▼'} ${signed(a.change)}</div></div>`}
 function metric(label,val,subtitle){return `<div class="card"><div class="muted small">${label}</div><div class="metric">${val}</div><div class="sub" style="margin-top:7px">${subtitle||''}</div></div>`}
 function newsCards(arr){return arr.map(x=>`<div class="news"><div class="flex wrap"><span class="tag">${esc(x.sector)} · ${x.day}일차</span><span class="storychapter">기업별 상황 · 다음 거래일 변동 요인</span></div><div style="font-weight:800;margin:10px 0 4px">${esc(x.title)}</div><div class="sub">${esc(x.body)}</div></div>`).join('')||'<div class="empty">해당 조건의 뉴스가 아직 없습니다.</div>'}
