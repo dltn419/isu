@@ -33,9 +33,8 @@ let noteDraft={thesis:'',risk:'',horizon:'다음 실적 발표까지'},tradeDraf
 let newsHorizon='all',newsAdvanced=false,companyTab='chart',noteComposerOpen=false,journalFilter='all',adminBusy=false;
 
 let earningsQ=null,earningsAsset='HBEL',newsMode='all',newsFocus='',marketSearch='',marketSector='전체',journalAsset='HBEL',evidenceDraft=null,refreshing=false,activeArticle=null;
-const baseBank=legacyViews.bank,basePortfolio=legacyViews.portfolio;
-async function api(url,opt={}){if(S?.demo){if(url.startsWith('/history/'))return S.histories[url.split('/').pop()]||[];if(opt.method&&opt.method!=='GET')throw Error('읽기 전용 체험입니다. 게임방에 참가하면 거래와 기록을 할 수 있어요.')}return legacyViews.api(url,opt)}
-async function startDemo(){try{captureRoomCreationDraft();S=await legacyViews.api('/demo');tab='home';render();window.scrollTo(0,0)}catch(e){toast(e.message)}}
+async function api(url,opt={}){if(S?.demo){if(url.startsWith('/history/'))return S.histories[url.split('/').pop()]||[];if(opt.method&&opt.method!=='GET')throw Error('읽기 전용 체험입니다. 게임방에 참가하면 거래와 기록을 할 수 있어요.')}return requestApi(url,opt)}
+async function startDemo(){try{captureRoomCreationDraft();S=await requestApi('/demo');tab='home';render();window.scrollTo(0,0)}catch(e){toast(e.message)}}
 function exitDemo(){S=null;tab='home';render()}
 function companyAvatar(a){let c=sectorColors[a?.sector]||['#edf2ea','#7a9170'];return `<span class="company-avatar" style="--tile:${c[0]};--tile-ink:${c[1]}">${esc(a?.name?.slice(0,1)||'H')}</span>`}
 function latestReport(id,q=null){return (S.reports||[]).find(r=>r.asset===id&&(q===null||r.quarter===q))}
