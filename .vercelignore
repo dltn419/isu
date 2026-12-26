@@ -1,0 +1,10 @@
+*.db*
+*.sqlite*
+.env*
+.git
+__pycache__
+.pytest_cache
+tests
+league-results.*
+*.md
+*.sql

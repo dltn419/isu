@@ -26,6 +26,9 @@ ROOT=Path(__file__).resolve().parent
 DB=Path(os.getenv('HARU_DB', str(ROOT/'haru.db')))
 @asynccontextmanager
 async def lifespan(app):
+ if os.getenv('HARU_REQUEST_CLOCK')=='1':
+  yield
+  return
  task=asyncio.create_task(progression_loop())
  try:yield
  finally:
@@ -176,6 +179,9 @@ def init():
 init()
 
 def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat()
+def issue_token(code):
+ # The serverless store uses a public routing prefix, never as authentication.
+ return (code+'.' if os.getenv('HARU_REQUEST_CLOCK')=='1' else '')+secrets.token_urlsafe(32)
 def digest(v): return hashlib.sha256(v.encode()).hexdigest()
 def err(msg,status=400): raise HTTPException(status_code=status, detail=msg)
 def one(c,q,args=()): return c.execute(q,args).fetchone()
@@ -281,7 +287,7 @@ def create_room(b:CreateRoom):
   for i in range(12):
    code=secrets.token_hex(3).upper()
    if not one(c,'SELECT id FROM rooms WHERE code=?',(code,)):break
-  secret=secrets.token_urlsafe(32)
+  secret=issue_token(code)
   cur=c.execute('INSERT INTO rooms(name,code,admin_hash,start_cash,seed,created,bond_interest_version,design,mode) VALUES(?,?,?,?,?,?,2,?,?)',(b.name.strip(),code,digest(b.password),b.start_cash,secrets.randbelow(1000000000),now(),b.design,b.mode))
   rid=cur.lastrowid
   c.execute('INSERT INTO room_progression(room_id) VALUES(?)',(rid,))
@@ -300,7 +306,7 @@ def admin_login(b:AdminLogin):
  with conn() as c:
   r=one(c,'SELECT * FROM rooms WHERE code=?',(b.code.upper().strip(),))
   if not r or digest(b.password)!=r['admin_hash']:err('방 코드 또는 비밀번호가 틀렸습니다.',401)
-  token=secrets.token_urlsafe(32)
+  token=issue_token(r['code'])
   c.execute('INSERT INTO sessions VALUES(?,?,?,?,?)',(digest(token),r['id'],None,'admin',now()))
  return {'token':token,'role':'admin','code':r['code']}
 @app.post('/api/join')
@@ -318,7 +324,7 @@ def join(b:Join):
    cur=c.execute('INSERT INTO players(room_id,name,pin_hash,cash,created) VALUES(?,?,?,?,?)',(r['id'],name,digest(b.pin),r['start_cash'],now()))
    pid=cur.lastrowid
    c.execute('INSERT INTO daily_values VALUES(?,?,?,?,?)',(r['id'],pid,r['day'],r['start_cash'],r['start_cash']))
-  token=secrets.token_urlsafe(32)
+  token=issue_token(r['code'])
   c.execute('INSERT INTO sessions VALUES(?,?,?,?,?)',(digest(token),r['id'],pid,'player',now()))
  return {'token':token,'role':'player','code':r['code'],'name':name}
 
