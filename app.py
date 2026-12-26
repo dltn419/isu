@@ -15,6 +15,7 @@ import threading
 import time
 import zlib
 from collections import OrderedDict
+from concurrent.futures import Future
 
 import httpx
 import logging
@@ -32,6 +33,8 @@ LOGIN={'/api/admin/login','/api/join'}
 CREATE='/api/rooms'
 CLIENT=httpx.Client(trust_env=False,timeout=httpx.Timeout(12.0,connect=5.0))
 RECENT=OrderedDict()
+BATCHES={}
+GROUPABLE={'/api/join','/api/orders','/api/day/complete','/api/rival'}
 MUTEX=threading.Lock()
 WRITERS=[threading.Lock() for _ in range(64)]
 
@@ -44,9 +47,9 @@ class StoreError(Exception):
     pass
 
 
-def remember(code,payload,etag):
+def remember(code,payload,etag,confirmed=False):
     with MUTEX:
-        RECENT[code]=(payload,etag,time.monotonic())
+        RECENT[code]=(payload,etag,time.monotonic(),confirmed)
         RECENT.move_to_end(code)
         while len(RECENT)>12:
             RECENT.popitem(last=False)
@@ -81,6 +84,9 @@ def fetch_room(code,brief=False,writing=False):
         cached=RECENT.get(code)
     # A CDN HTTP validator can differ from the storage API's write validator.
     # Obtain the authoritative precondition BEFORE reading the uncached body.
+    if writing and cached and cached[3] and time.monotonic()-cached[2]<3:
+        # A stale version is never trusted on commit. PUT still uses if-match.
+        return cached[:2]
     version=object_version(code) if writing else None
     if writing and not version:
         return None,None
@@ -126,7 +132,7 @@ def save_room(code,payload,etag):
         raise StoreError('put',result.status_code)
     new_tag=result.json().get('etag')
     if new_tag:
-        remember(code,payload,new_tag)
+        remember(code,payload,new_tag,True)
     else:
         with MUTEX:
             RECENT.pop(code,None)
@@ -188,63 +194,106 @@ class RoomStorage:
             if not re.fullmatch('[A-F0-9]{6}',code):
                 return await error('방 코드를 확인하세요.' if path in LOGIN else '로그인이 필요합니다.',
                                    400 if path in LOGIN else 401)(scope,receive,send)
-        lock=WRITERS[hash(code)%len(WRITERS)] if code and request.method=='POST' else None
-        if lock:
-            while not lock.acquire(blocking=False):
-                await asyncio.sleep(.015)
-        try:
-            for attempt in range(14):
-                try:
-                    result=await self.run(scope,body,code,auth,path,attempt)
-                    if isinstance(result,JSONResponse):
-                        return await result(scope,receive,send)
-                    for message in result:
-                        await send(message)
-                    return
-                except SaveConflict:
-                    await asyncio.sleep(random.uniform(.025,min(.85,.09*(attempt+1))))
-                except (httpx.HTTPError,StoreError) as e:
-                    print('Room storage',e.args if isinstance(e,StoreError) else type(e).__name__,flush=True)
-                    return await error('저장소 연결에 실패했어요. 새로고침해서 거래 내역을 확인하세요.')(scope,receive,send)
-            return await error('다른 주문을 처리 중이에요. 다시 시도하세요.',409)(scope,receive,send)
-        finally:
-            if lock:
-                lock.release()
+        # Requests already waiting in this process can share one conditional
+        # save. Each request still authenticates and executes independently.
+        started=time.monotonic()
+        groupable=path in GROUPABLE and request.method=='POST'
+        key=(code,path)
+        ticket=Future()
+        item=(scope,body,auth,ticket)
+        with MUTEX:
+            leader=not groupable or key not in BATCHES
+            if leader:
+                group=[item]
+                if groupable:
+                    BATCHES[key]=group
+            else:
+                BATCHES[key].append(item)
+        if leader:
+            lock=WRITERS[hash(code)%len(WRITERS)] if code and request.method=='POST' else None
+            acquired=False
+            try:
+                if groupable:
+                    await asyncio.sleep(.085)
+                if lock:
+                    while not lock.acquire(blocking=False):
+                        await asyncio.sleep(.015)
+                    acquired=True
+                with MUTEX:
+                    if BATCHES.get(key) is group:
+                        BATCHES.pop(key)
+                results=await self.execute(group,code,path)
+                for (_,_,_,pending),outcome in zip(group,results,strict=True):
+                    pending.set_result(outcome)
+            except BaseException:
+                with MUTEX:
+                    if BATCHES.get(key) is group:
+                        BATCHES.pop(key)
+                for _,_,_,pending in group:
+                    if not pending.done():
+                        pending.set_result(error('처리 결과를 새로고침해서 확인해 주세요.'))
+                raise
+            finally:
+                if acquired:
+                    lock.release()
+        result=await asyncio.shield(asyncio.wrap_future(ticket))
+        if isinstance(result,JSONResponse):
+            return await result(scope,receive,send)
+        elapsed=(time.monotonic()-started)*1000
+        for message in result:
+            if message['type']=='http.response.start':
+                message['headers'].append((b'server-timing',f'room;dur={elapsed:.1f}'.encode()))
+            await send(message)
 
-    async def run(self,scope,body,code,auth,path,attempt):
-        payload,etag=(None,None)
+    async def execute(self,group,code,path):
+        for attempt in range(14):
+            try:
+                return await self.run(group,code,path,attempt)
+            except SaveConflict:
+                await asyncio.sleep(random.uniform(.025,min(.85,.09*(attempt+1))))
+            except (httpx.HTTPError,StoreError) as e:
+                print('Room storage',e.args if isinstance(e,StoreError) else type(e).__name__,flush=True)
+                return [error('저장소 연결에 실패했어요. 새로고침해서 거래 내역을 확인하세요.')] * len(group)
+        return [error('다른 주문을 처리 중이에요. 다시 시도하세요.',409)] * len(group)
+
+    async def invoke(self,scope,body):
+        messages=[]
+        sent=False
+        async def receive():
+            nonlocal sent
+            if sent:
+                return {'type':'http.disconnect'}
+            sent=True
+            return {'type':'http.request','body':body,'more_body':False}
+        async def collect(message):
+            if message['type']=='http.response.start':
+                message['headers']=list(message['headers'])+[(b'cache-control',b'no-store')]
+            messages.append(message)
+        await self.app(scope,receive,collect)
+        return messages
+
+    async def run(self,group,code,path,attempt):
+        payload,etag=None,None
+        writing=group[0][0]['method']=='POST'
         if code:
             payload,etag=await asyncio.to_thread(fetch_room,code,path=='/api/progression' and not attempt,
-                                                   scope['method']=='POST' or attempt>0)
+                                                   writing or attempt>0)
             if payload is None:
-                return error('게임방을 찾을 수 없습니다.' if path in LOGIN else '로그인이 필요합니다.',
-                             404 if path in LOGIN else 401)
+                return [error('게임방을 찾을 수 없습니다.' if path in LOGIN else '로그인이 필요합니다.',
+                             404 if path in LOGIN else 401)] * len(group)
         with tempfile.TemporaryDirectory(prefix='haru-') as folder:
             db=Path(folder)/'game.db'
             marker=server._preview_db.set(db)
             try:
-                advanced=await asyncio.to_thread(prepare,db,payload,auth if path not in LOGIN else '')
-                if advanced and scope['method']!='POST' and not attempt:
-                    # Re-read with the canonical version before committing a timer tick.
+                auth=group[0][2] if path not in LOGIN else ''
+                advanced=await asyncio.to_thread(prepare,db,payload,auth)
+                if advanced and not writing and not attempt:
                     raise SaveConflict()
-                messages=[]
-                sent=False
-                async def receive():
-                    nonlocal sent
-                    if sent:
-                        return {'type':'http.disconnect'}
-                    sent=True
-                    return {'type':'http.request','body':body,'more_body':False}
-                async def collect(message):
-                    if message['type']=='http.response.start':
-                        message['headers']=list(message['headers'])+[(b'cache-control',b'no-store')]
-                    messages.append(message)
-                await self.app(scope,receive,collect)
-                status=messages[0]['status']
-                if status<500 and (advanced or scope['method']=='POST' and status<300):
+                results=[await self.invoke(scope,body) for scope,body,_,_ in group]
+                if advanced or (writing and any(r[0]['status']<300 for r in results)):
                     saved_code,data=await asyncio.to_thread(pack,db,code)
                     await asyncio.to_thread(save_room,saved_code,data,etag)
-                return messages
+                return results
             finally:
                 server._preview_db.reset(marker)
 

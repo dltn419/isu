@@ -44,11 +44,12 @@ def go():
         print('joined after concurrent-save retries',flush=True)
         assert call('state',auth(other))['players_count']==0
         assert call('state',teacher)['players_count']==12
+        assert len({call('state',h)['player']['id'] for h in players})==12
         assert call('share',teacher)['url'].endswith(room['code'])
         assert call('progression',teacher)['day']==1
         def fill(h):
             return call('orders',h,dict(asset='HBEL',qty=1,side='buy',reason='거래 확인'))
-        list(pool.map(fill,players))
+        assert len({r['order_id'] for r in pool.map(fill,players)})==12
         assert len(call('state',teacher)['all_orders'])==12
         print('12 concurrent fills',flush=True)
         call('admin/progression',teacher,dict(expected_day=1,expected_phase='trading',auto_ready=True))
