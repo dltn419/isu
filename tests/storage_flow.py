@@ -11,7 +11,7 @@ def go():
     store={}
     lock=threading.Lock()
     conflicts=[0]
-    def fetch(code,brief):
+    def fetch(code,brief,writing):
         with lock:
             return store.get(code,(None,None))
     def save(code,data,etag):

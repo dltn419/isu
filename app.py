@@ -17,6 +17,8 @@ import zlib
 from collections import OrderedDict
 
 import httpx
+import logging
+logging.getLogger('httpx').setLevel(logging.WARNING)
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -62,14 +64,33 @@ def object_key(code):
     return 'rooms/v1/'+code+'.bin'
 
 
-def fetch_room(code,brief=False):
+def object_version(code):
+    _,headers=credentials()
+    headers['x-api-version']='13'
+    result=CLIENT.get('https://vercel.com/api/blob',params={'url':object_key(code)},headers=headers)
+    if result.status_code==404:
+        return None
+    if result.status_code!=200 or not result.json().get('etag'):
+        raise StoreError('metadata',result.status_code)
+    return result.json()['etag']
+
+
+def fetch_room(code,brief=False,writing=False):
     store,headers=credentials()
     with MUTEX:
         cached=RECENT.get(code)
+    # A CDN HTTP validator can differ from the storage API's write validator.
+    # Obtain the authoritative precondition BEFORE reading the uncached body.
+    version=object_version(code) if writing else None
+    if writing and not version:
+        return None,None
     if cached:
+        if writing and cached[1]==version:
+            return cached[:2]
         if brief and time.monotonic()-cached[2]<1.45:
             return cached[:2]
-        headers['If-None-Match']=cached[1]
+        if not writing:
+            headers['If-None-Match']=cached[1]
     url=f'https://{store}.private.blob.vercel-storage.com/{object_key(code)}'
     result=CLIENT.get(url,params={'cache':'0'},headers=headers)
     if result.status_code==404:
@@ -80,6 +101,10 @@ def fetch_room(code,brief=False):
     etag=result.headers.get('etag')
     if result.status_code!=200 or not etag:
         raise StoreError('get',result.status_code)
+    if writing:
+        if etag.removeprefix('W/').strip('"')!=version.strip('"') and object_version(code)!=version:
+            raise SaveConflict()
+        etag=version
     remember(code,result.content,etag)
     return result.content,etag
 
@@ -170,7 +195,7 @@ class RoomStorage:
         try:
             for attempt in range(14):
                 try:
-                    result=await self.run(scope,body,code,auth,path)
+                    result=await self.run(scope,body,code,auth,path,attempt)
                     if isinstance(result,JSONResponse):
                         return await result(scope,receive,send)
                     for message in result:
@@ -186,10 +211,11 @@ class RoomStorage:
             if lock:
                 lock.release()
 
-    async def run(self,scope,body,code,auth,path):
+    async def run(self,scope,body,code,auth,path,attempt):
         payload,etag=(None,None)
         if code:
-            payload,etag=await asyncio.to_thread(fetch_room,code,path=='/api/progression')
+            payload,etag=await asyncio.to_thread(fetch_room,code,path=='/api/progression' and not attempt,
+                                                   scope['method']=='POST' or attempt>0)
             if payload is None:
                 return error('게임방을 찾을 수 없습니다.' if path in LOGIN else '로그인이 필요합니다.',
                              404 if path in LOGIN else 401)
@@ -198,6 +224,9 @@ class RoomStorage:
             marker=server._preview_db.set(db)
             try:
                 advanced=await asyncio.to_thread(prepare,db,payload,auth if path not in LOGIN else '')
+                if advanced and scope['method']!='POST' and not attempt:
+                    # Re-read with the canonical version before committing a timer tick.
+                    raise SaveConflict()
                 messages=[]
                 sent=False
                 async def receive():
