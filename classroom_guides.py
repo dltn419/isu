@@ -92,9 +92,11 @@ def public_guides(data, activity):
                   'evidence_ids':ids,'asset':research_asset,'quarter':quarter}
     top = activity['items'][0] if activity['items'] else None
     observer = {'id':'observer','name':'누리','role':'시장 관찰자','title':'우리 반 거래 흐름을 살펴봐요.',
-                'text':(f'{activity["start_day"]}~{day}일차 우리 반 실제 거래에서 {names[top["asset"]]}의 체결금액이 가장 컸어요. '
+                'text':(f'{activity["start_day"]}~{activity["end_day"]}일차 우리 반 실제 거래에서 {names[top["asset"]]}의 체결금액이 가장 컸어요. '
                         f'{top["trade_count"]}건, {top["quantity"]}주, {top["amount"]:,}원이에요.') if top else
                        '최근 3거래일에 체결된 거래가 아직 없어요. 거래가 쌓이면 실제 집계를 알려 줄게요.',
                 'question':'거래가 많다는 것과 기업의 이익이 좋아진다는 것은 어떻게 다를까요?',
                 'evidence_ids':[],'asset':top['asset'] if top else None}
+    if data.get('league') and not top:
+        observer['text']='이번 선택은 마감 뒤에만 보여 줘요. 참여자가 5명보다 적으면 AI의 거래만 살펴봐요.'
     return {'highlights':highlights,'guides':[reporter,researcher,observer],'market_activity':activity}

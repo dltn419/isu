@@ -56,11 +56,11 @@ async function saveRoomDesign(){
 }
 function captureRoomCreationDraft(){
  if(typeof authMode==='undefined'||authMode!=='create'||!document.querySelector('#roomName'))return;
- roomCreationDraft={name:document.querySelector('#roomName').value,password:document.querySelector('#pw').value,cash:document.querySelector('#startCash').value};
+ roomCreationDraft={mode:document.querySelector('#leagueMode')?.value,name:document.querySelector('#roomName').value,password:document.querySelector('#pw').value,cash:document.querySelector('#startCash').value};
 }
 function restoreRoomCreationDraft(){
  if(!roomCreationDraft||typeof authMode==='undefined'||authMode!=='create'||!document.querySelector('#roomName'))return;
- document.querySelector('#roomName').value=roomCreationDraft.name;document.querySelector('#pw').value=roomCreationDraft.password;document.querySelector('#startCash').value=roomCreationDraft.cash;
+ if(document.querySelector('#leagueMode'))document.querySelector('#leagueMode').value=roomCreationDraft.mode||'league';document.querySelector('#roomName').value=roomCreationDraft.name;document.querySelector('#pw').value=roomCreationDraft.password;document.querySelector('#startCash').value=roomCreationDraft.cash;
  roomCreationDraft=null;
 }
 function clearRoomCreationDraft(){roomCreationDraft=null}

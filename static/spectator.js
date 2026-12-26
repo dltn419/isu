@@ -2,7 +2,7 @@
 const spectator={active:false,loading:false,error:'',data:null,dayIndex:0,eventIndex:-1,elapsed:0,seconds:15,playing:false,finished:false,players:[],seen:[],scenario:0,mood:'neutral',startCash:100000,filter:'all',logLimit:24,lastTick:0,request:0,controller:null};
 const spectatorProfiles=[{id:'news',name:'하루',style:'뉴스 판단형',color:'#28664f'},{id:'balanced',name:'모아',style:'분산 투자형',color:'#376e9a'},{id:'swing',name:'번개',style:'단기 매매형',color:'#a46930'}];
 function spectatorActive(){return spectator.active}
-function spectatorEntry(){return `<section class="spectator-entry"><div><b>AI 3명의 투자를 구경해 볼까요?</b><p>성향이 다른 자동 투자자들의 별도 경기예요. 우리 반 날짜와 자산에는 영향을 주지 않아요.</p></div><button type="button" class="btn secondary" onclick="openSpectator()">AI 투자 관전 ${icon('arrow')}</button></section>`}
+function spectatorEntry(){return `<section class="spectator-entry"><div><b>AI 3명의 투자를 구경해 볼까요?</b><p>기존 규칙으로 진행하는 별도 연습 경기예요. 우리 반 날짜와 자산에는 영향을 주지 않아요.</p></div><button type="button" class="btn secondary" onclick="openSpectator()">AI 투자 관전 ${icon('arrow')}</button></section>`}
 function spectatorStartingCash(){
  const input=$('#startCash'),query=new URLSearchParams(location.search);
  const value=S&&!S.demo?S.room.start_cash:input?.value??roomCreationDraft?.cash??query.get('start_cash')??100000;

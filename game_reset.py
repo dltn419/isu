@@ -5,10 +5,11 @@ import uuid
 
 import classroom_engine as engine
 import breaking_news
+import league
 
 
 ROOM_TABLES = (
-    'final_settlements',
+    'league_rivals','league_days','final_settlements',
     'room_progression',
     'breaking_cases',
     'breaking_releases', 'breaking_plans',
@@ -36,7 +37,7 @@ def collect_snapshot(c, room):
     rid = room['id']
     snapshot = {
         'format': 'haru-play-backup-v1',
-        'room': {k: room[k] for k in ('id', 'name', 'code', 'day', 'phase', 'start_cash', 'seed', 'mood', 'generation', 'bond_interest_version', 'design')},
+        'room': {k: room[k] for k in ('id', 'name', 'code', 'day', 'phase', 'start_cash', 'seed', 'mood', 'generation', 'bond_interest_version', 'design', 'mode')},
         'players': [dict(r) for r in c.execute('SELECT id,name,cash FROM players WHERE room_id=?', (rid,))],
         'tables': {},
     }
@@ -69,9 +70,12 @@ def reset_room(c, room, assets, timestamp):
     c.execute('UPDATE players SET cash=? WHERE room_id=?', (room['start_cash'], rid))
     c.executemany('INSERT INTO prices(room_id,day,asset,price,change) VALUES(?,1,?,?,0)',
                   [(rid, a['id'], a['initial']) for a in assets])
-    engine.publish_news(c, rid, 1, seed, 'neutral', assets)
-    breaking_news.ensure_plan(c,rid,seed)
-    breaking_news.publish_clues(c,rid,1,seed,'neutral',assets)
+    if room['mode']=='classic':
+        engine.publish_news(c, rid, 1, seed, 'neutral', assets)
+        breaking_news.ensure_plan(c,rid,seed)
+        breaking_news.publish_clues(c,rid,1,seed,'neutral',assets)
+    else:
+        league.publish(c,rid,1,seed,'neutral',assets)
     c.execute('''INSERT INTO daily_values(room_id,player_id,day,net,cash)
                  SELECT room_id,id,1,cash,cash FROM players WHERE room_id=?''', (rid,))
     c.execute('INSERT INTO logs(room_id,day,event,detail) VALUES(?,1,?,?)',

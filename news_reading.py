@@ -93,6 +93,7 @@ def headline(name,topic,kind,positive,confirmed):
 
 
 def reading_copy(n,asset,event,profiles):
+    if n.get('source')=='24일 통신':return dict(title=n['title'],lines=n['body'].splitlines())
     title,body=n['title'],n['body'];metrics=n.get('metrics') or {}
     name=asset.get('name',n['sector']);sector=asset.get('sector',n['sector'])
     if n.get('is_signal'):

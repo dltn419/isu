@@ -17,6 +17,9 @@ import news_reading
 import etf_portfolio
 import game_finale
 import ai_spectator
+import league
+from contextvars import ContextVar
+_preview_db=ContextVar('preview_db',default=None)
 from functools import lru_cache
 
 ROOT=Path(__file__).resolve().parent
@@ -110,7 +113,7 @@ def paid_fees(c,pid):
 
 @contextmanager
 def conn():
- c=sqlite3.connect(str(DB), timeout=15, isolation_level=None)
+ c=sqlite3.connect(str(_preview_db.get() or DB), timeout=15, isolation_level=None)
  c.row_factory=sqlite3.Row
  c.execute('PRAGMA foreign_keys=ON')
  c.execute('PRAGMA busy_timeout=15000')
@@ -149,6 +152,7 @@ def init():
   if 'design' not in {row[1] for row in c.execute('PRAGMA table_info(rooms)')}:
    c.execute("ALTER TABLE rooms ADD COLUMN design TEXT NOT NULL DEFAULT 'classic'")
   engine.initialize_schema(c)
+  league.initialize(c)
   game_reset.initialize(c)
   bond_income.initialize(c)
   progression.initialize(c)
@@ -159,13 +163,13 @@ def init():
    c.execute('ALTER TABLE investment_notes ADD COLUMN order_id INTEGER')
   c.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_note_order ON investment_notes(order_id) WHERE order_id IS NOT NULL')
   c.execute('CREATE INDEX IF NOT EXISTS idx_activity_orders ON orders(room_id,status,filled_day)')
-  for existing in c.execute('SELECT id,seed,day FROM rooms').fetchall():
+  for existing in c.execute("SELECT id,seed,day FROM rooms WHERE mode='classic'").fetchall():
    engine.ensure_room(c,existing['id'],existing['seed'],existing['day'],ASSETS)
    engine.record_business_day(c,existing['id'],existing['day'],ASSETS)
   c.execute('BEGIN IMMEDIATE')
   for room in c.execute('SELECT * FROM rooms WHERE bond_interest_version=1').fetchall():
    bond_income.migrate_room(c,room,ASSETS)
-  for room in c.execute("SELECT * FROM rooms WHERE phase!='finished'").fetchall():
+  for room in c.execute("SELECT * FROM rooms WHERE phase!='finished' AND mode='classic'").fetchall():
    breaking_news.ensure_plan(c,room['id'],room['seed'],not_before=room['day']+1)
    breaking_news.publish_clues(c,room['id'],room['day'],room['seed'],room['mood'],ASSETS)
   # Preserve game progress; only earned bond interest is added by the one-time migration.
@@ -221,6 +225,7 @@ def publish_dynamic_news(c,rid,day,seed,mood):
  breaking_news.publish_clues(c,rid,day,seed,mood,ASSETS)
 
 class CreateRoom(BaseModel):
+ mode:Literal['league','open','classic']='classic'
  name:str=Field(min_length=2,max_length=50)
  password:str=Field(min_length=4,max_length=100)
  start_cash:int=Field(default=100000,ge=1000,le=100000000)
@@ -252,7 +257,7 @@ def index(): return FileResponse(ROOT/'static'/'index.html')
 
 @app.get('/health')
 def health():
- return {'ok': True,'version':'25.0-spectator-start-cash'}
+ return {'ok': True,'version':'26.0-league'}
 
 @app.get('/api/share')
 def share(authorization:str|None=Header(None)):
@@ -277,13 +282,17 @@ def create_room(b:CreateRoom):
    code=secrets.token_hex(3).upper()
    if not one(c,'SELECT id FROM rooms WHERE code=?',(code,)):break
   secret=secrets.token_urlsafe(32)
-  cur=c.execute('INSERT INTO rooms(name,code,admin_hash,start_cash,seed,created,bond_interest_version,design) VALUES(?,?,?,?,?,?,2,?)',(b.name.strip(),code,digest(b.password),b.start_cash,secrets.randbelow(1000000000),now(),b.design))
+  cur=c.execute('INSERT INTO rooms(name,code,admin_hash,start_cash,seed,created,bond_interest_version,design,mode) VALUES(?,?,?,?,?,?,2,?,?)',(b.name.strip(),code,digest(b.password),b.start_cash,secrets.randbelow(1000000000),now(),b.design,b.mode))
   rid=cur.lastrowid
   c.execute('INSERT INTO room_progression(room_id) VALUES(?)',(rid,))
   c.executemany('INSERT INTO prices(room_id,day,asset,price,change) VALUES(?,1,?,?,0)',[(rid,a['id'],a['initial']) for a in ASSETS])
   c.execute('INSERT INTO sessions(token_hash,room_id,player_id,role,created) VALUES(?,?,NULL,?,?)',(digest(secret),rid,'admin',now()))
-  publish_dynamic_news(c,rid,1,one(c,'SELECT seed FROM rooms WHERE id=?',(rid,))['seed'],'neutral')
-  breaking_news.ensure_plan(c,rid,one(c,'SELECT seed FROM rooms WHERE id=?',(rid,))['seed'])
+  seed=one(c,'SELECT seed FROM rooms WHERE id=?',(rid,))['seed']
+  if b.mode=='classic':
+   publish_dynamic_news(c,rid,1,seed,'neutral')
+   breaking_news.ensure_plan(c,rid,seed)
+  else:
+   league.publish(c,rid,1,seed,'neutral',ASSETS)
   log(c,rid,1,'create','교사가 게임방 생성')
  return {'token':secret,'code':code,'role':'admin'}
 @app.post('/api/admin/login')
@@ -318,8 +327,8 @@ def state(authorization:str|None=Header(None)):
  s=session(authorization)
  with conn() as c:
   c.execute('BEGIN')
-  r=dict(one(c,'SELECT id,name,code,day,phase,start_cash,mood,generation,bond_interest_version,design FROM rooms WHERE id=?',(s['room_id'],)))
-  engine.ensure_room(c,r['id'],one(c,'SELECT seed FROM rooms WHERE id=?',(r['id'],))['seed'],r['day'],ASSETS)
+  r=dict(one(c,'SELECT id,name,code,day,phase,start_cash,mood,generation,bond_interest_version,design,mode FROM rooms WHERE id=?',(s['room_id'],)))
+  if r['mode']=='classic':engine.ensure_room(c,r['id'],one(c,'SELECT seed FROM rooms WHERE id=?',(r['id'],))['seed'],r['day'],ASSETS)
   prices=rows(c,'SELECT asset,price,change,drivers FROM prices WHERE room_id=? AND day=?',(r['id'],r['day']))
   for price in prices:price['price_context']=json.loads(price.pop('drivers') or 'null')
   price_map={x['asset']:x for x in prices}
@@ -366,7 +375,15 @@ def state(authorization:str|None=Header(None)):
    out['logs']=rows(c,'SELECT day,event,detail FROM logs WHERE room_id=? ORDER BY id DESC LIMIT 40',(r['id'],))
    out['all_orders']=rows(c,'SELECT o.id,p.name,o.asset,o.side,o.qty,o.price,o.fee,o.status,o.reason,o.evidence_ids,o.is_final_liquidation FROM orders o JOIN players p ON p.id=o.player_id WHERE o.room_id=? ORDER BY o.id DESC LIMIT 60',(r['id'],))
   news_reading.enrich(out,engine.COMPANY_PROFILES)
-  out.update(guides.public_guides(out,guides.market_activity(c,r['id'],r['day'])))
+  league_on=r['mode']!='classic'
+  if league_on:
+   out['league']=league.public(c,r,s['player_id'])
+   if r['mode']=='league':out['assets']=[a for a in out['assets'] if a['id'] not in league.RESTRICTED]
+  cutoff=out['league']['closed'] if league_on else r['day']
+  activity=guides.market_activity(c,r['id'],cutoff)
+  if league_on and (cutoff==0 or out['players_count']<5):
+   activity.update(items=[],source='마감 후 5명 이상일 때 공개',start_day=max(1,cutoff-2),end_day=max(1,cutoff))
+  out.update(guides.public_guides(out,activity))
   return out
 @app.get('/api/admin/student/{pid}')
 def admin_student(pid:int,authorization:str|None=Header(None)):
@@ -381,11 +398,28 @@ def admin_student(pid:int,authorization:str|None=Header(None)):
   player['fees_paid']=paid_fees(c,pid)
   player['net']=snapshot_value(c,pid,r['id'],r['day'])
   player['profit']=player['net']-r['start_cash']-one(c,"SELECT COALESCE(SUM(amount),0) v FROM ledgers WHERE player_id=? AND kind='teacher'",(pid,))['v']
-  return {**learning_data(c,pid,r['id']),'player':player,'holdings':holding_rows(c,pid),'bond_income':bond_income.summary(c,pid),'ranking':room_rankings(c,r)[pid],
+  return {**({'league':league.public(c,r,pid)} if r['mode']!='classic' else {}),**learning_data(c,pid,r['id']),'player':player,'holdings':holding_rows(c,pid),'bond_income':bond_income.summary(c,pid),'ranking':room_rankings(c,r)[pid],
     'deposits':[deposit_details(d,r['day']) for d in rows(c,'SELECT * FROM deposits WHERE player_id=? ORDER BY id DESC',(pid,))],
     'orders':rows(c,'SELECT id,asset,side,qty,price,fee,status,reason,evidence_ids,created,filled_day,is_final_liquidation FROM orders WHERE player_id=? ORDER BY id DESC LIMIT 70',(pid,)),
     'ledger':rows(c,'SELECT day,kind,amount,note FROM ledgers WHERE player_id=? ORDER BY id DESC LIMIT 50',(pid,)),
     'values':rows(c,'SELECT day,net,cash FROM daily_values WHERE player_id=? ORDER BY day',(pid,))}
+
+class RivalIn(BaseModel):
+ rival:Literal['haru','moa','flash']
+ quarter:int=Field(ge=1,le=4)
+
+@app.post('/api/rival')
+def set_rival(b:RivalIn,authorization:str|None=Header(None),x_haru_game_generation:int|None=Header(None),x_haru_expected_day:int|None=Header(None)):
+ s=session(authorization)
+ if s['role']!='player':err('학생만 맞수를 선택할 수 있어요.',403)
+ with conn() as c:
+  c.execute('BEGIN IMMEDIATE')
+  check_game_generation(c,s,x_haru_game_generation,x_haru_expected_day)
+  r=one(c,'SELECT * FROM rooms WHERE id=?',(s['room_id'],))
+  if r['mode']=='classic' or r['phase']!='trading' or not (6*b.quarter-5<=r['day']<6*b.quarter):
+   err('분기 발표 전에 맞수를 선택해 주세요.',409)
+  c.execute('INSERT OR REPLACE INTO league_rivals VALUES(?,?,?,?)',(r['id'],s['player_id'],b.quarter,b.rival))
+  return {'ok':True}
 
 @app.post('/api/day/complete')
 def day_complete(authorization:str|None=Header(None),x_haru_game_generation:int|None=Header(None),x_haru_expected_day:int|None=Header(None)):
@@ -438,6 +472,8 @@ def place_order(b:OrderIn,authorization:str|None=Header(None),x_haru_game_genera
   check_game_generation(c,s,x_haru_game_generation,x_haru_expected_day)
   rid=s['room_id'];pid=s['player_id'];r=one(c,'SELECT * FROM rooms WHERE id=?',(rid,))
   if r['phase']!='trading':err('현재 주문 가능한 상태가 아닙니다.')
+  if r['mode']=='league' and b.asset in league.RESTRICTED:err('2배 상품은 자유 시장에서만 거래할 수 있어요.')
+  if r['mode']!='classic' and r['day']>=24:err('마지막 주문은 23일차까지예요.')
   evidence=validate_evidence(c,rid,r['day'],b.evidence_ids)
   if len(b.reason.strip())<2:err('투자 이유를 2자 이상 적어주세요.')
   price=one(c,'SELECT price FROM prices WHERE room_id=? AND day=? AND asset=?',(rid,r['day'],b.asset))['price'];value=price*b.qty
@@ -549,6 +585,7 @@ def close_trading_day(c,r):
   record_all(c,rid,r['day'])
   game_finale.settle(c,r,ASSETS,trading_fee,now())
  record_all(c,rid,r['day'])
+ if r['mode']!='classic':league.close(c,r,ASSETS,trading_fee)
  log(c,rid,r['day'],'close',f'마감: 체결 {filled}건, 거절 {rejected}건')
  return {'ok':True,'filled':filled,'rejected':rejected}
 
@@ -628,18 +665,24 @@ def start_trading_day(c,r):
  if r['phase']!='closed':err('먼저 하루 주문을 마감하세요.')
  if r['day']>=24:err('게임이 종료되었습니다.')
  day=r['day']+1
- engine.evolve_businesses(c,rid,day,r['seed'],ASSETS)
- engine.resolve_events(c,rid,day,r['seed'],ASSETS)
- breaking=breaking_news.publish_open(c,rid,day,r['seed'],r['mood'],ASSETS)
- earnings=engine.release_earnings(c,rid,day,r['seed'],ASSETS)
- generate_prices(c,rid,day,r['seed'],earnings,breaking)
+ if r['mode']=='classic':
+  engine.evolve_businesses(c,rid,day,r['seed'],ASSETS)
+  engine.resolve_events(c,rid,day,r['seed'],ASSETS)
+  breaking=breaking_news.publish_open(c,rid,day,r['seed'],r['mood'],ASSETS)
+  earnings=engine.release_earnings(c,rid,day,r['seed'],ASSETS)
+  generate_prices(c,rid,day,r['seed'],earnings,breaking)
+ else:
+  league.publish(c,rid,day,r['seed'],r['mood'],ASSETS)
  c.execute("UPDATE rooms SET day=?,phase='trading' WHERE id=?",(day,rid))
  for d in rows(c,"SELECT * FROM deposits WHERE room_id=? AND status='active' AND start_day+term-1<=?",(rid,day)):
   paid=d['principal']+round(d['principal']*d['rate'])
   c.execute("UPDATE deposits SET status='matured',paid=?,closed_day=? WHERE id=?",(paid,day,d['id']))
   c.execute('UPDATE players SET cash=cash+? WHERE id=?',(paid,d['player_id']))
   c.execute('INSERT INTO ledgers(room_id,player_id,day,kind,amount,note) VALUES(?,?,?,?,?,?)',(rid,d['player_id'],day,'interest',paid,f"{d['term']}일 예금 만기 수령"))
- publish_dynamic_news(c,rid,day,r['seed'],r['mood'])
+ if r['mode']=='classic':publish_dynamic_news(c,rid,day,r['seed'],r['mood'])
+ elif day==24:
+  close_trading_day(c,one(c,'SELECT * FROM rooms WHERE id=?',(rid,)))
+  return {'ok':True,'day':24,'phase':'finished'}
  progression.start_day(c,rid)
  record_all(c,rid,day)
  log(c,rid,day,'next',f'{day}일차 시작 및 가격 갱신')
@@ -817,7 +860,7 @@ def edit_cash(b:CashEdit,authorization:str|None=Header(None),x_haru_game_generat
   log(c,s['room_id'],r['day'],'cash',f"{p['name']}: {b.amount:+,}원 - {b.reason}")
  return {'ok':True}
 @app.get('/api/health')
-def health():return {'ok':True,'db':str(DB.name),'version':'25.0-spectator-start-cash'}
+def health():return {'ok':True,'db':str(DB.name),'version':'26.0-league'}
 
 # Completion follows actual activity; a failed trade leaves the signal unchanged.
 def resume_selection(c,s,day):
@@ -1013,4 +1056,26 @@ def apply_reset_request():
   result=game_reset.apply_operator_request(c,request_id,os.getenv('HARU_RESET_ROOM_CODE','').strip().upper(),ASSETS,now())
  print(json.dumps({'maintenance':'play_reset',**result},ensure_ascii=False),flush=True)
 
-apply_reset_request()
+# Retired the former startup reset. Deployments never restart an existing game.
+@app.get('/api/league-demo')
+@lru_cache(maxsize=1)
+def league_demo():
+ import tempfile
+ with tempfile.TemporaryDirectory() as directory:
+  token=_preview_db.set(Path(directory)/'preview.db')
+  try:
+   init()
+   room=create_room(CreateRoom(name='리그 체험',password=secrets.token_hex(16),mode='league'))
+   student=join(Join(code=room['code'],name='체험 투자자',pin='1234'))
+   with conn() as c:
+    c.execute('BEGIN IMMEDIATE')
+    for _ in range(4):advance_room(c,one(c,'SELECT * FROM rooms'))
+    histories={a['id']:rows(c,'SELECT day,price,change,open_price AS open,high_price AS high,low_price AS low,price AS close FROM prices WHERE asset=? ORDER BY day',(a['id'],)) for a in ASSETS if a['id'] not in league.RESTRICTED}
+    for series in histories.values():
+     for bar in series:
+      for key in ('open','high','low'):bar[key]=bar[key] or bar['price']
+   result=state('Bearer '+student['token'])
+   result.update(demo=True,histories=histories)
+   result['room'].update(code='DEMO05',id=0)
+   return result
+  finally:_preview_db.reset(token)
