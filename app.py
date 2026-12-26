@@ -34,6 +34,7 @@ CREATE='/api/rooms'
 CLIENT=httpx.Client(trust_env=False,timeout=httpx.Timeout(12.0,connect=5.0))
 RECENT=OrderedDict()
 BATCHES={}
+VALIDATOR=None
 GROUPABLE={'/api/join','/api/orders','/api/day/complete','/api/rival'}
 MUTEX=threading.Lock()
 WRITERS=[threading.Lock() for _ in range(64)]
@@ -79,6 +80,7 @@ def object_version(code):
 
 
 def fetch_room(code,brief=False,writing=False):
+    global VALIDATOR
     store,headers=credentials()
     with MUTEX:
         cached=RECENT.get(code)
@@ -87,8 +89,11 @@ def fetch_room(code,brief=False,writing=False):
     if writing and cached and cached[3] and time.monotonic()-cached[2]<3:
         # A stale version is never trusted on commit. PUT still uses if-match.
         return cached[:2]
-    version=object_version(code) if writing else None
-    if writing and not version:
+    # Learn how this store represents a strong HTTP ETag. Every optimized
+    # path still uses if-match. Ambiguous validators keep the full check.
+    style=VALIDATOR
+    version=object_version(code) if writing and not style else None
+    if writing and not style and not version:
         return None,None
     if cached:
         if writing and cached[1]==version:
@@ -108,7 +113,15 @@ def fetch_room(code,brief=False,writing=False):
     if result.status_code!=200 or not etag:
         raise StoreError('get',result.status_code)
     if writing:
-        if etag.removeprefix('W/').strip('"')!=version.strip('"') and object_version(code)!=version:
+        strong=etag.removeprefix('W/').strip('"')
+        if style:
+            version=style.format(strong)
+        elif strong==version.strip('"'):
+            if version==strong:
+                VALIDATOR='{}'
+            elif version=='"'+strong+'"':
+                VALIDATOR='"{}"'
+        elif object_version(code)!=version:
             raise SaveConflict()
         etag=version
     remember(code,result.content,etag)
@@ -246,10 +259,13 @@ class RoomStorage:
             await send(message)
 
     async def execute(self,group,code,path):
+        global VALIDATOR
         for attempt in range(14):
             try:
                 return await self.run(group,code,path,attempt)
             except SaveConflict:
+                if attempt==2:
+                    VALIDATOR=None
                 await asyncio.sleep(random.uniform(.025,min(.85,.09*(attempt+1))))
             except (httpx.HTTPError,StoreError) as e:
                 print('Room storage',e.args if isinstance(e,StoreError) else type(e).__name__,flush=True)

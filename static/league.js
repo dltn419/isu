@@ -154,7 +154,8 @@ function leagueUpdate(){
  const label=n?number(Math.abs(n))+'주 '+(n>0?'매수':'매도'):held?'그대로 유지':'기다릴래';
  const estimate=p=>(Math.round(a.price*(1+p/100))-a.price)*after-fee;
  $('#lg-size').textContent=label;
- $('#lg-submit').textContent=n?label+' 확인하기':data.player.day_ready?'다시 선택하기':label+' · 오늘 완료';
+ $('#lg-submit').disabled=tradeSubmitting||S.demo||S.role!=='player';
+ $('#lg-submit').textContent=tradeSubmitting?'주문 처리 중…':n?label+' 확인하기':data.player.day_ready?'다시 선택하기':label+' · 오늘 완료';
  document.querySelectorAll('.lg-order .lg-chips button').forEach(b=>b.classList.toggle('picked',b.textContent===reason));
  $('#lg-after').innerHTML=`<div class="lg-line"><span>남길 주식 <b>${number(after)}주</b></span><span>남는 현금 <b>${money(cash-n*a.price-fee)}</b></span></div>
  <div class="lg-outcome"><b>${c?'실패 / 성공':'주가 −5% / ＋5% 가정'}</b><strong>${ldelta(estimate(c?c.down:-5))} / ${ldelta(estimate(c?c.up:5))}</strong></div>
@@ -168,12 +169,12 @@ async function leagueSubmit(){
  if(why.length<2)return toast('내 생각과 가까운 이유를 하나 골라 주세요.');
  const fee=quoteFee(Math.abs(n)*a.price),id=S.league.clues.find(x=>x.asset===k)?.id||S.league.story.id;
  if(!confirm(`${a.name} ${Math.abs(n)}주 ${n>0?'매수':'매도'}\\n수수료 ${money(fee)} 포함 · ${n>0?'결제':'수령'} ${money(Math.abs(n*a.price+fee))}\\n${why}\\n이대로 주문할까요?`.replaceAll('\\n','\n')))return;
- tradeSubmitting=true;$('#lg-submit').disabled=true;
+ tradeSubmitting=true;leagueUpdate();
  try{
   await api('/orders',{method:'POST',body:{asset:k,qty:Math.abs(n),side:n>0?'buy':'sell',reason:why,evidence_ids:[id],expected_day:day,expected_price:a.price}});
   Object.assign(leagueDesk,{delta:0,reason:'',extra:''});leagueTone('trade');
   await refresh();toast('거래와 근거를 저장했어요. 선택을 모두 마치면 오늘 완료를 눌러요.');
- }catch(e){toast(e.message);await refresh()}finally{tradeSubmitting=false;if($('#lg-submit'))$('#lg-submit').disabled=false}
+ }catch(e){toast(e.message);await refresh()}finally{tradeSubmitting=false;leagueUpdate()}
 }
 function leagueVotes(){
  const {votes:v,closed:d,vote_asset:k}=S.league;

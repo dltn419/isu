@@ -5,8 +5,14 @@ let newsScope='today',newsSector='전체';
 let token=localStorage.getItem('haru_token')||'',S=null,tab='home',selected='HBEL',history=[],range='all',pickedDay=null,authMode='join',marketFilter='all',previewTab='home',previewPid=null,previewData=null,joinCode=new URLSearchParams(location.search).get('join')||'';
 function toast(t){const el=$('#toast');el.textContent=t;el.style.display='block';clearTimeout(window._to);window._to=setTimeout(()=>el.style.display='none',4000)}
 async function requestApi(url,opt={}){const rsp=await fetch('/api'+url,{method:opt.method||'GET',headers:{'Content-Type':'application/json',...(token?{'Authorization':'Bearer '+token}:{}),...(S?.room&&opt.method&&opt.method!=='GET'?{'X-Haru-Game-Generation':String(S.room.generation||0),'X-Haru-Expected-Day':String(S.room.day)}:{})},body:opt.body?JSON.stringify(opt.body):undefined});let data;try{data=await rsp.json()}catch{throw Error('서버 연결 오류')}if(!rsp.ok)throw Error(data.detail||'처리에 실패했습니다.');return data}
-function setToken(d){token=d.token;localStorage.setItem('haru_token',token);tab='home';refresh()}
-async function submitAuth(){try{if(authMode==='create'){let d=await api('/rooms',{method:'POST',body:{mode:$('#leagueMode')?.value||'league',name:$('#roomName').value,password:$('#pw').value,start_cash:parseInt($('#startCash').value),design:selectedRoomDesign()}});clearRoomCreationDraft();setToken(d);toast('게임방 코드: '+d.code)}else if(authMode==='admin'){setToken(await api('/admin/login',{method:'POST',body:{code:$('#code').value,password:$('#pw').value}}))}else{setToken(await api('/join',{method:'POST',body:{code:$('#code').value,name:$('#nickname').value,pin:$('#pin').value}}))}}catch(e){toast(e.message)}}
+function setToken(d){token=d.token;localStorage.setItem('haru_token',token);tab='home';refresh().finally(()=>{if(!S)render()})}
+let enteringRoom=false;
+async function submitAuth(){
+ if(enteringRoom)return;
+ enteringRoom=true;
+ const submit=$('.auth-form .submit');
+ if(submit){submit.disabled=true;submit.textContent=authMode==='create'?'게임방을 만들고 있어요…':'접속하고 있어요…'}
+ try{if(authMode==='create'){let d=await api('/rooms',{method:'POST',body:{mode:$('#leagueMode')?.value||'league',name:$('#roomName').value,password:$('#pw').value,start_cash:parseInt($('#startCash').value),design:selectedRoomDesign()}});clearRoomCreationDraft();setToken(d);toast('게임방 코드: '+d.code)}else if(authMode==='admin'){setToken(await api('/admin/login',{method:'POST',body:{code:$('#code').value,password:$('#pw').value}}))}else{setToken(await api('/join',{method:'POST',body:{code:$('#code').value,name:$('#nickname').value,pin:$('#pin').value}}))}}catch(e){toast(e.message);captureRoomCreationDraft();if(!S){const draft=['code','nickname','pw','pin'].map(k=>[k,$('#'+k)?.value]);render();for(const [k,v] of draft)if($('#'+k)&&v!=null)$('#'+k).value=v}}finally{enteringRoom=false}}
 async function setDayReady(v){
  if(v&&!confirm('오늘의 투자 선택을 마쳤나요? 완료 후에는 다시 선택하기 전까지 거래할 수 없습니다.'))return;
  try{await api(v?'/day/complete':'/day/reopen',{method:'POST'});toast(v?'오늘 선택 완료! 교사에게 표시됩니다.':'선택 완료를 취소했습니다. 다시 거래할 수 있어요.');await refresh()}catch(e){toast(e.message)}
