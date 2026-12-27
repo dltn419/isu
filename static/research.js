@@ -184,6 +184,28 @@ function detailView(){
 }
 function evidenceSelector(id,aid,preselected=null){let relevant=(asset(aid)?.type==='etf'?relatedAssetNews(asset(aid),null):S.news.filter(n=>newsMatchesAsset(n,asset(aid))||n.sector===asset(aid)?.sector||n.sector==='전체')).filter(n=>n.kind!=='briefing');if(preselected)relevant.sort((x,y)=>Number(y.id===preselected)-Number(x.id===preselected));relevant=relevant.slice(0,14);return relevant.length?`<div class="evidence-checks" id="${id}">${relevant.map(n=>`<label class="evidence-option"><input type="checkbox" value="${n.id}" ${preselected===n.id?'checked':''} ${S.role==='admin'?'disabled':''}><span><span style="color:#a2b098;font-size:9px">${n.day}일차 · ${esc(n.certainty||'기사')}</span><br>${esc(newsTitle(n))}</span></label>`).join('')}</div>`:`<div class="notice">아직 관련 기사가 없어요. 기업 정보나 상품 구조를 바탕으로 판단해 보세요.</div>`}
 function pickedEvidence(id){return [...document.querySelectorAll('#'+id+' input:checked')].map(el=>+el.value)}
+// A late poll must never replace the cash returned by a newer fill.
+let tradeRevision=0;
+async function sendOrder(fields){
+ const owner=token,rev=++tradeRevision;
+ const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+ const request={method:'POST',body:{...fields,client_order_id:id,include_updates:true}};
+ const active=()=>S?.player&&owner===token&&rev===tradeRevision;
+ let receipt;
+ try{receipt=await api('/orders',request)}
+ catch(e){
+  if(!(e instanceof TypeError)||!active()||S.room.day!==fields.expected_day)throw e;
+  receipt=await api('/orders',request);
+ }
+ if(!active())return null;
+ ++tradeRevision;
+ if(receipt.updates&&receipt.code===S.room.code&&receipt.day===S.room.day&&
+    receipt.generation===S.room.generation&&receipt.updates.player.id===S.player.id){
+  Object.assign(S,receipt.updates);
+  syncClassClock(S.progression);
+ }else await refresh();
+ return receipt;
+}
 async function place(){
  if(tradeSubmitting)return;
  const quote=updateTradeQuote();if(!quote||quote.error)return toast(quote?.error||'거래 내용을 다시 확인해 주세요.');
@@ -192,7 +214,7 @@ async function place(){
  const {gross,fee,settlement}=quote;
  if(!confirm(`${a.name} ${qty}${tradeUnit(a)} ${currentSide==='buy'?'매수':'매도'}${quote.mode==='amount'?`\n입력 ${money(quote.amount)} 이내 · ${currentSide==='buy'?'매수 수수료 포함':'매도 수수료 차감 전'}`:''}\n거래 금액 ${money(gross)}\n수수료 (${feeRateLabel()}) ${money(fee)}\n${currentSide==='buy'?'총 결제액':'받을 금액'} ${money(settlement)}${a.risk==='high'?'\n가격 변동이 큰 상품이에요.':''}`))return;
  const button=$('.trade-submit');tradeSubmitting=true;if(button){button.disabled=true;button.textContent='주문 처리 중…'}
- try{const r=await api('/orders',{method:'POST',body:{asset:a.id,side:currentSide,qty,reason,evidence_ids,expected_day:S.room.day,expected_price:a.price}});if($('#trade-meta')?.dataset.asset===a.id){if($('#reason'))$('#reason').value='';document.querySelectorAll('#trade-evidence input').forEach(el=>el.checked=false);$('#trade-meta').remove()}delete tradeDrafts[a.id];if(S.league)leagueTone('trade');tab='portfolio';await refresh();window.scrollTo(0,0);toast(r.message+` 수수료 ${money(r.fee)}.`+(r.selection_resumed?' 오늘 상태는 선택 중으로 바뀌었어요.':''))}catch(e){await refresh();toast(e.message)}finally{tradeSubmitting=false;updateOrderTotal()}
+ try{const r=await sendOrder({asset:a.id,side:currentSide,qty,reason,evidence_ids,expected_day:S.room.day,expected_price:a.price});if(!r)return;if($('#trade-meta')?.dataset.asset===a.id){if($('#reason'))$('#reason').value='';document.querySelectorAll('#trade-evidence input').forEach(el=>el.checked=false);$('#trade-meta').remove()}delete tradeDrafts[a.id];if(S.league)leagueTone('trade');tab='portfolio';render();window.scrollTo(0,0);toast(r.message+` 수수료 ${money(r.fee)}.`+(r.selection_resumed?' 오늘 상태는 선택 중으로 바뀌었어요.':''))}catch(e){await refresh();toast(e.message)}finally{tradeSubmitting=false;updateOrderTotal()}
 }
 function journal(){
  const a=asset(journalAsset)||asset('HBEL'),canWrite=S.role==='player'&&!S.demo&&S.room.phase==='trading',notes=S.notes||[],orders=(S.orders||[]).filter(o=>!o.is_final_liquidation),linked=new Set(notes.map(n=>n.order_id).filter(Boolean));
@@ -253,10 +275,10 @@ async function setAutoReady(value){await saveProgression({auto_ready:value})}
 async function startClassTimer(){const minutes=Number($('#timer-minutes').value);if(!Number.isInteger(minutes)||minutes<1||minutes>120)return toast('1~120분 사이의 정수를 입력해 주세요.');await saveProgression({timer_action:'start',minutes})}
 async function stopClassTimer(){await saveProgression({timer_action:'stop'})}
 async function pollProgression(){
- if(spectatorActive()||progressionPolling||!S||!token||S.demo||document.visibilityState==='hidden')return;
- const roomId=S.room.id;progressionPolling=true;
+ if(tradeSubmitting||spectatorActive()||progressionPolling||!S||!token||S.demo||document.visibilityState==='hidden')return;
+ const roomId=S.room.id,revision=tradeRevision,owner=token;progressionPolling=true;
  try{
-  const data=await api('/progression');if(!S||S.room.id!==roomId||!Number.isInteger(data.day)||!Number.isInteger(data.generation)||data.generation<S.room.generation)return;
+  const data=await api('/progression');if(owner!==token||revision!==tradeRevision||!S||S.room.id!==roomId||!Number.isInteger(data.day)||!Number.isInteger(data.generation)||data.generation<S.room.generation)return;
   if(data.generation===(S.room.generation||0)&&data.day<S.room.day)return;
   if(designOptions.includes(data.design)&&data.design!==S.room.design){S.room.design=data.design;syncRoomDesign(S)}
   if(data.generation!==(S.room.generation||0)||data.day!==S.room.day||data.phase!==S.room.phase){await refresh(true);return}
@@ -417,8 +439,10 @@ function clearGameDrafts(){
  newsFocus='';newsScope='today';newsSector='전체';newsHorizon='all';newsMode='all';newsAdvanced=false;marketFilter='all';marketSearch='';marketSector='전체';tab='home';
 }
 async function refresh(quiet=false){
- if(S?.demo){render();return}if(refreshing)return;refreshing=true;
- try{let next=await api('/state');let finishedNow=S&&S.room.phase!=='finished'&&next.room.phase==='finished';let gameChanged=S&&(next.room.generation||0)!==(S.room.generation||0),dayChanged=S&&next.room.day!==S.room.day;if(gameChanged)clearGameDrafts();if(dayChanged||gameChanged){closeModal();if(next.league&&(leagueBroadcast||tab==='home'))window.scrollTo(0,0);if(next.league){leagueTone('news');leagueDesk=null;}}S=next;if(dayChanged&&next.league&&S.role==='player'&&[5,0].includes(next.room.day%6)){tab='home';window.scrollTo(0,0)}if(finishedNow){tab='home';previewTab='home';closeModal();}if((dayChanged||gameChanged||finishedNow)&&S.role==='player'&&!S.demo)showDayTransition(S.room,gameChanged);syncClassClock(next.progression);if(S.role==='admin'&&tab==='preview'&&previewPid)previewData=await api('/admin/student/'+previewPid);if(currentView()==='detail'&&(dayChanged||!history.length))history=await api('/history/'+selected);render();if(gameChanged)toast('선생님이 새 게임을 열었어요. 1일차부터 다시 시작합니다.');else if(dayChanged)toast(`${S.room.day}일차가 시작됐어요.${[6,12,18,24].includes(S.room.day)?' 분기 실적이 공개되었습니다.':''}`)}
+ if(S?.demo){render();return}if(refreshing||(quiet&&tradeSubmitting))return;
+ const revision=tradeRevision,owner=token;
+ refreshing=true;
+ try{let next=await api('/state');if(owner!==token||revision!==tradeRevision)return;let finishedNow=S&&S.room.phase!=='finished'&&next.room.phase==='finished';let gameChanged=S&&(next.room.generation||0)!==(S.room.generation||0),dayChanged=S&&next.room.day!==S.room.day;if(gameChanged)clearGameDrafts();if(dayChanged||gameChanged){closeModal();if(next.league&&(leagueBroadcast||tab==='home'))window.scrollTo(0,0);if(next.league){leagueTone('news');leagueDesk=null;}}S=next;if(dayChanged&&next.league&&S.role==='player'&&[5,0].includes(next.room.day%6)){tab='home';window.scrollTo(0,0)}if(finishedNow){tab='home';previewTab='home';closeModal();}if((dayChanged||gameChanged||finishedNow)&&S.role==='player'&&!S.demo)showDayTransition(S.room,gameChanged);syncClassClock(next.progression);if(S.role==='admin'&&tab==='preview'&&previewPid)previewData=await api('/admin/student/'+previewPid);if(currentView()==='detail'&&(dayChanged||!history.length))history=await api('/history/'+selected);render();if(gameChanged)toast('선생님이 새 게임을 열었어요. 1일차부터 다시 시작합니다.');else if(dayChanged)toast(`${S.room.day}일차가 시작됐어요.${[6,12,18,24].includes(S.room.day)?' 분기 실적이 공개되었습니다.':''}`)}
  catch(e){if(e.message.includes('로그인')){token='';localStorage.removeItem('haru_token');S=null;render()}else if(!quiet)toast(e.message)}finally{refreshing=false}
 }
 function render(){

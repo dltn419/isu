@@ -9,6 +9,7 @@ import asyncio
 import os
 from pathlib import Path
 import random
+import secrets
 import re
 import tempfile
 import threading
@@ -26,6 +27,7 @@ from starlette.responses import JSONResponse
 os.environ['HARU_DB']=':memory:'
 os.environ['HARU_REQUEST_CLOCK']='1'
 import server
+import order_batch
 from server import app
 
 PUBLIC={'/api/health','/api/demo','/api/league-demo','/api/spectator','/api/docs','/api/docs/oauth2-redirect'}
@@ -86,9 +88,7 @@ def fetch_room(code,brief=False,writing=False):
         cached=RECENT.get(code)
     # A CDN HTTP validator can differ from the storage API's write validator.
     # Obtain the authoritative precondition BEFORE reading the uncached body.
-    if writing and cached and cached[3] and time.monotonic()-cached[2]<3:
-        # A stale version is never trusted on commit. PUT still uses if-match.
-        return cached[:2]
+    # Writers always read the current version, including on a CAS retry.
     # Learn how this store represents a strong HTTP ETag. Every optimized
     # path still uses if-match. Ambiguous validators keep the full check.
     style=VALIDATOR
@@ -213,6 +213,7 @@ class RoomStorage:
         groupable=path in GROUPABLE and request.method=='POST'
         key=(code,path)
         ticket=Future()
+        scope['haru_request_id']=secrets.token_hex(16)
         item=(scope,body,auth,ticket)
         with MUTEX:
             leader=not groupable or key not in BATCHES
@@ -223,11 +224,11 @@ class RoomStorage:
             else:
                 BATCHES[key].append(item)
         if leader:
-            lock=WRITERS[hash(code)%len(WRITERS)] if code and request.method=='POST' else None
+            lock=WRITERS[hash(code)%len(WRITERS)] if code and request.method in {'POST','PATCH'} else None
             acquired=False
             try:
                 if groupable:
-                    await asyncio.sleep(.085)
+                    await asyncio.sleep(.022 if path=='/api/orders' else .085)
                 if lock:
                     while not lock.acquire(blocking=False):
                         await asyncio.sleep(.015)
@@ -266,7 +267,8 @@ class RoomStorage:
             except SaveConflict:
                 if attempt==2:
                     VALIDATOR=None
-                await asyncio.sleep(random.uniform(.025,min(.85,.09*(attempt+1))))
+                await asyncio.sleep(random.uniform(.005,.025) if path=='/api/orders'
+                                    else random.uniform(.025,min(.85,.09*(attempt+1))))
             except (httpx.HTTPError,StoreError) as e:
                 print('Room storage',e.args if isinstance(e,StoreError) else type(e).__name__,flush=True)
                 return [error('저장소 연결에 실패했어요. 새로고침해서 거래 내역을 확인하세요.')] * len(group)
@@ -290,13 +292,16 @@ class RoomStorage:
 
     async def run(self,group,code,path,attempt):
         payload,etag=None,None
-        writing=group[0][0]['method']=='POST'
+        started=time.monotonic()
+        writing=group[0][0]['method'] in {'POST','PATCH'}
+        trading=path=='/api/orders' and writing
         if code:
             payload,etag=await asyncio.to_thread(fetch_room,code,path=='/api/progression' and not attempt,
                                                    writing or attempt>0)
             if payload is None:
                 return [error('게임방을 찾을 수 없습니다.' if path in LOGIN else '로그인이 필요합니다.',
                              404 if path in LOGIN else 401)] * len(group)
+        fetched=time.monotonic()
         with tempfile.TemporaryDirectory(prefix='haru-') as folder:
             db=Path(folder)/'game.db'
             marker=server._preview_db.set(db)
@@ -305,10 +310,32 @@ class RoomStorage:
                 advanced=await asyncio.to_thread(prepare,db,payload,auth)
                 if advanced and not writing and not attempt:
                     raise SaveConflict()
-                results=[await self.invoke(scope,body) for scope,body,_,_ in group]
-                if advanced or (writing and any(r[0]['status']<300 for r in results)):
+                results=[]
+                batch={'orders':[]}
+                for scope,body,_,_ in group:
+                    batch['request_id']=scope['haru_request_id']
+                    context=server._order_batch.set(batch if trading else None)
+                    try:
+                        results.append(await self.invoke(scope,body))
+                    finally:
+                        server._order_batch.reset(context)
+                validated=time.monotonic()
+                merged=0
+                if trading and not advanced and batch['orders']:
+                    merged=await order_batch.gather(code,etag,batch['orders'],attempt)
+                saving=time.monotonic()
+                # When another worker already stored all our order IDs, the
+                # current snapshot contains our receipts. No second PUT.
+                changed=bool(batch['orders']) if trading else writing and any(r[0]['status']<300 for r in results)
+                if advanced or changed:
                     saved_code,data=await asyncio.to_thread(pack,db,code)
                     await asyncio.to_thread(save_room,saved_code,data,etag)
+                if trading:
+                    metrics=(f'fetch;dur={(fetched-started)*1000:.1f}, game;dur={(validated-fetched)*1000:.1f}, '
+                             f'gather;dur={(saving-validated)*1000:.1f}, save;dur={(time.monotonic()-saving)*1000:.1f}, '
+                             f'tries;desc="{attempt+1}", batch;desc="{len(batch["orders"])+merged}"')
+                    for messages in results:
+                        messages[0]['headers'].append((b'server-timing',metrics.encode()))
                 return results
             finally:
                 server._preview_db.reset(marker)

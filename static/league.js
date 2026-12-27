@@ -154,6 +154,7 @@ function leagueUpdate(){
  const label=n?number(Math.abs(n))+'주 '+(n>0?'매수':'매도'):held?'그대로 유지':'기다릴래';
  const estimate=p=>(Math.round(a.price*(1+p/100))-a.price)*after-fee;
  $('#lg-size').textContent=label;
+ $('.lg-order').inert=tradeSubmitting;
  $('#lg-submit').disabled=tradeSubmitting||S.demo||S.role!=='player';
  $('#lg-submit').textContent=tradeSubmitting?'주문 처리 중…':n?label+' 확인하기':data.player.day_ready?'다시 선택하기':label+' · 오늘 완료';
  document.querySelectorAll('.lg-order .lg-chips button').forEach(b=>b.classList.toggle('picked',b.textContent===reason));
@@ -171,9 +172,10 @@ async function leagueSubmit(){
  if(!confirm(`${a.name} ${Math.abs(n)}주 ${n>0?'매수':'매도'}\\n수수료 ${money(fee)} 포함 · ${n>0?'결제':'수령'} ${money(Math.abs(n*a.price+fee))}\\n${why}\\n이대로 주문할까요?`.replaceAll('\\n','\n')))return;
  tradeSubmitting=true;leagueUpdate();
  try{
-  await api('/orders',{method:'POST',body:{asset:k,qty:Math.abs(n),side:n>0?'buy':'sell',reason:why,evidence_ids:[id],expected_day:day,expected_price:a.price}});
+  const receipt=await sendOrder({asset:k,qty:Math.abs(n),side:n>0?'buy':'sell',reason:why,evidence_ids:[id],expected_day:day,expected_price:a.price});
+  if(!receipt||!leagueDesk||leagueDesk.day!==day)return;
   Object.assign(leagueDesk,{delta:0,reason:'',extra:''});leagueTone('trade');
-  await refresh();toast('거래와 근거를 저장했어요. 선택을 모두 마치면 오늘 완료를 눌러요.');
+  render();toast('거래와 근거를 저장했어요. 선택을 모두 마치면 오늘 완료를 눌러요.');
  }catch(e){toast(e.message);await refresh()}finally{tradeSubmitting=false;leagueUpdate()}
 }
 function leagueVotes(){

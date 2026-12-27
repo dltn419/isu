@@ -20,6 +20,7 @@ import ai_spectator
 import league
 from contextvars import ContextVar
 _preview_db=ContextVar('preview_db',default=None)
+_order_batch=ContextVar('order_batch',default=None)
 from functools import lru_cache
 
 ROOT=Path(__file__).resolve().parent
@@ -210,6 +211,10 @@ def snapshot_value(c,pid,rid,day):
  dep=one(c,"SELECT COALESCE(SUM(principal),0) AS total FROM deposits WHERE player_id=? AND status='active'",(pid,))['total']
  return p['cash']+val+dep+bond_income.summary(c,pid)['unpaid']
 
+def record_player(c,pid,rid,day):
+ c.execute('INSERT OR REPLACE INTO daily_values(room_id,player_id,day,net,cash) SELECT ?,id,?,?,cash FROM players WHERE id=?',
+           (rid,day,snapshot_value(c,pid,rid,day),pid))
+
 def record_all(c,rid,day):
  for p in rows(c,'SELECT id,cash FROM players WHERE room_id=?',(rid,)):
   c.execute('INSERT OR REPLACE INTO daily_values(room_id,player_id,day,net,cash) VALUES(?,?,?,?,?)',(rid,p['id'],day,snapshot_value(c,p['id'],rid,day),p['cash']))
@@ -247,6 +252,8 @@ class AdminLogin(BaseModel):
  password:str
 
 class OrderIn(BaseModel):
+ client_order_id:str|None=Field(default=None,pattern=r'^[a-zA-Z0-9_-]{12,64}$')
+ include_updates:bool=False
  asset:str
  side:str
  qty:int=Field(ge=1,le=100000)
@@ -328,6 +335,22 @@ def join(b:Join):
   c.execute('INSERT INTO sessions VALUES(?,?,?,?,?)',(digest(token),r['id'],pid,'player',now()))
  return {'token':token,'role':'player','code':r['code'],'name':name}
 
+def player_view(c,r,pid,rankings):
+ p=dict(one(c,'SELECT id,name,cash FROM players WHERE id=?',(pid,)))
+ out=learning_data(c,pid,r['id'])
+ holdings=holding_rows(c,pid)
+ deposits=[deposit_details(d,r['day']) for d in rows(c,'SELECT * FROM deposits WHERE player_id=? ORDER BY id DESC',(pid,))]
+ orders=rows(c,'SELECT id,asset,side,qty,price,fee,status,reason,evidence_ids,created,filled_day,is_final_liquidation FROM orders WHERE player_id=? ORDER BY id DESC LIMIT 70',(pid,))
+ out['bond_income']=bond_income.summary(c,pid)
+ out['ranking']=rankings[pid]
+ p['fees_paid']=paid_fees(c,pid)
+ p['day_ready']=bool(one(c,'SELECT 1 FROM day_ready WHERE room_id=? AND player_id=? AND day=?',(r['id'],pid,r['day'])))
+ p['net']=snapshot_value(c,pid,r['id'],r['day']); p['profit']=p['net']-r['start_cash']-one(c,"SELECT COALESCE(SUM(amount),0) v FROM ledgers WHERE player_id=? AND kind='teacher'",(pid,))['v']
+ out.update(player=p,holdings=holdings,deposits=deposits,orders=orders,
+            ledger=rows(c,'SELECT day,kind,amount,note FROM ledgers WHERE player_id=? ORDER BY id DESC LIMIT 50',(pid,)),
+            values=rows(c,'SELECT day,net,cash FROM daily_values WHERE player_id=? ORDER BY day',(pid,)))
+ return out
+
 @app.get('/api/state')
 def state(authorization:str|None=Header(None)):
  s=session(authorization)
@@ -352,19 +375,7 @@ def state(authorization:str|None=Header(None)):
    n['related_assets']=json.loads(n['related_assets'])
    n['metrics']=json.loads(n['metrics'])
   if s['role']=='player':
-   pid=s['player_id']; p=dict(one(c,'SELECT id,name,cash FROM players WHERE id=?',(pid,)))
-   holdings=holding_rows(c,pid)
-   deposits=[deposit_details(d,r['day']) for d in rows(c,'SELECT * FROM deposits WHERE player_id=? ORDER BY id DESC',(pid,))]
-   orders=rows(c,'SELECT id,asset,side,qty,price,fee,status,reason,evidence_ids,created,filled_day,is_final_liquidation FROM orders WHERE player_id=? ORDER BY id DESC LIMIT 70',(pid,))
-   out.update(learning_data(c,pid,r['id']))
-   out['bond_income']=bond_income.summary(c,pid)
-   out['ranking']=rankings[pid]
-   p['fees_paid']=paid_fees(c,pid)
-   p['day_ready']=bool(one(c,'SELECT 1 FROM day_ready WHERE room_id=? AND player_id=? AND day=?',(r['id'],pid,r['day'])))
-   p['net']=snapshot_value(c,pid,r['id'],r['day']); p['profit']=p['net']-r['start_cash']-one(c,"SELECT COALESCE(SUM(amount),0) v FROM ledgers WHERE player_id=? AND kind='teacher'",(pid,))['v']
-   out.update(player=p,holdings=holdings,deposits=deposits,orders=orders,
-              ledger=rows(c,'SELECT day,kind,amount,note FROM ledgers WHERE player_id=? ORDER BY id DESC LIMIT 50',(pid,)),
-              values=rows(c,'SELECT day,net,cash FROM daily_values WHERE player_id=? ORDER BY day',(pid,)))
+   out.update(player_view(c,r,s['player_id'],rankings))
   else:
    out['participants']=rows(c,'SELECT id,name,cash FROM players WHERE room_id=? ORDER BY id',(r['id'],))
    for p in out['participants']:
@@ -468,9 +479,42 @@ def history(asset:str,authorization:str|None=Header(None)):
    prev=cl
   return data
 
+def order_result(c,r,pid,oid,note_id,price,fee,settlement,resumed,include_updates):
+ result={'ok':True,'order_id':oid,'filled':True,'price':price,'fee':fee,'settlement':settlement,
+         'note_id':note_id,'selection_resumed':resumed,'message':'거래와 판단 이유를 함께 저장했어요.'}
+ if include_updates:
+  view=player_view(c,r,pid,room_rankings(c,r))
+  view['progression']=progression.snapshot(c,r)
+  result.update(updates=view,code=r['code'],day=r['day'],generation=r['generation'])
+ return result
+
+def previous_order(c,r,pid,b,evidence,price):
+ # Upgrade old room snapshots inside their existing transaction, on first use.
+ if 'client_order_id' not in {row[1] for row in c.execute('PRAGMA table_info(orders)')}:
+  c.execute('ALTER TABLE orders ADD COLUMN client_order_id TEXT')
+  c.execute('ALTER TABLE orders ADD COLUMN resumed INTEGER NOT NULL DEFAULT 0')
+  c.execute('CREATE UNIQUE INDEX idx_player_request ON orders(player_id,client_order_id) WHERE client_order_id IS NOT NULL')
+ o=one(c,'SELECT * FROM orders WHERE player_id=? AND client_order_id=?',(pid,b.client_order_id))
+ if not o:return None
+ if (o['asset'],o['side'],o['qty'],o['price'],o['filled_day'],o['reason'],json.loads(o['evidence_ids']))!=(
+     b.asset,b.side,b.qty,price,r['day'],b.reason.strip(),evidence):
+  err('같은 주문 번호의 내용이 달라요. 거래 내역을 확인해 주세요.',409)
+ note=one(c,'SELECT id FROM investment_notes WHERE order_id=?',(o['id'],))
+ return order_result(c,r,pid,o['id'],note['id'],price,o['fee'],price*b.qty+(1 if b.side=='buy' else -1)*o['fee'],
+                     bool(o['resumed']),b.include_updates)
+
 @app.post('/api/orders')
 def place_order(b:OrderIn,authorization:str|None=Header(None),x_haru_game_generation:int|None=Header(None),x_haru_expected_day:int|None=Header(None)):
  s=session(authorization)
+ batch=_order_batch.get()
+ if batch is not None and not b.client_order_id:
+  b.client_order_id=batch['request_id']
+ result=execute_order(b,s,x_haru_game_generation,x_haru_expected_day)
+ if batch is not None and not result.pop('_replayed',False):
+  batch['orders'].append((s['player_id'],b.model_dump(exclude={'include_updates'})))
+ return result
+
+def execute_order(b,s,x_haru_game_generation,x_haru_expected_day):
  if s['role']!='player':err('학생 계정이 필요합니다.',403)
  if b.asset not in AMAP or b.side not in ('buy','sell'):err('주문 정보가 올바르지 않습니다.')
  with conn() as c:
@@ -484,6 +528,11 @@ def place_order(b:OrderIn,authorization:str|None=Header(None),x_haru_game_genera
   if len(b.reason.strip())<2:err('투자 이유를 2자 이상 적어주세요.')
   price=one(c,'SELECT price FROM prices WHERE room_id=? AND day=? AND asset=?',(rid,r['day'],b.asset))['price'];value=price*b.qty
   if (b.expected_day is not None and b.expected_day!=r['day']) or (b.expected_price is not None and b.expected_price!=price):err('거래일이나 가격이 바뀌었습니다. 새 결제 금액을 확인한 뒤 다시 거래하세요.',409)
+  if b.client_order_id:
+   prior=previous_order(c,r,pid,b,evidence,price)
+   if prior:
+    if _order_batch.get() is not None:prior['_replayed']=True
+    return prior
   fee=trading_fee(value);settlement=value+fee if b.side=='buy' else value-fee
   h=one(c,'SELECT * FROM holdings WHERE player_id=? AND asset=?',(pid,b.asset))
   cash=one(c,'SELECT cash FROM players WHERE id=?',(pid,))['cash']
@@ -504,9 +553,11 @@ def place_order(b:OrderIn,authorization:str|None=Header(None),x_haru_game_genera
   c.execute('INSERT INTO ledgers(room_id,player_id,day,kind,amount,note) VALUES(?,?,?,?,?,?)',(rid,pid,r['day'],'fee',-fee,f"{AMAP[b.asset]['name']} {'매수' if b.side=='buy' else '매도'} 수수료 (0.015%)"))
   selection_resumed=resume_selection(c,s,r['day'])
   note_id=ensure_order_note(c,cur.lastrowid,rid,pid)
-  record_all(c,rid,r['day'])
+  if b.client_order_id:
+   c.execute('UPDATE orders SET client_order_id=?,resumed=? WHERE id=?',(b.client_order_id,selection_resumed,cur.lastrowid))
+  record_player(c,pid,rid,r['day'])
   log(c,rid,r['day'],'trade',f'{pid}번 학생 {b.asset} {b.side} {b.qty}주 즉시 체결')
- return {'ok':True,'order_id':cur.lastrowid,'filled':True,'price':price,'fee':fee,'settlement':settlement,'note_id':note_id,'selection_resumed':selection_resumed,'message':'거래와 판단 이유를 함께 저장했어요.'}
+  return order_result(c,r,pid,cur.lastrowid,note_id,price,fee,settlement,selection_resumed,b.include_updates)
 
 @app.post('/api/orders/{oid}/cancel')
 def cancel_order(oid:int,authorization:str|None=Header(None),x_haru_game_generation:int|None=Header(None),x_haru_expected_day:int|None=Header(None)):
@@ -539,7 +590,7 @@ def deposit(b:DepositIn,authorization:str|None=Header(None),x_haru_game_generati
   c.execute('INSERT INTO deposits(player_id,room_id,principal,start_day,term,rate) VALUES(?,?,?,?,?,?)',(s['player_id'],s['room_id'],b.principal,r['day'],b.term,DEPOSIT_RATES[b.term]))
   c.execute('INSERT INTO ledgers(room_id,player_id,day,kind,amount,note) VALUES(?,?,?,?,?,?)',(s['room_id'],s['player_id'],r['day'],'deposit',-b.principal,f'{b.term}일 예금 가입'))
   selection_resumed=resume_selection(c,s,r['day'])
-  record_all(c,s['room_id'],r['day'])
+  record_player(c,s['player_id'],s['room_id'],r['day'])
  return {'ok':True,'selection_resumed':selection_resumed}
 @app.post('/api/deposits/{did}/close')
 def close_deposit(did:int,authorization:str|None=Header(None),x_haru_game_generation:int|None=Header(None),x_haru_expected_day:int|None=Header(None)):
@@ -557,7 +608,7 @@ def close_deposit(did:int,authorization:str|None=Header(None),x_haru_game_genera
   c.execute('UPDATE players SET cash=cash+? WHERE id=?',(paid,s['player_id']))
   c.execute('INSERT INTO ledgers(room_id,player_id,day,kind,amount,note) VALUES(?,?,?,?,?,?)',(s['room_id'],s['player_id'],r['day'],'deposit',paid,'예금 중도해지'))
   selection_resumed=resume_selection(c,s,r['day'])
-  record_all(c,s['room_id'],r['day'])
+  record_player(c,s['player_id'],s['room_id'],r['day'])
  return {'ok':True,'paid':paid,'selection_resumed':selection_resumed}
 
 def close_trading_day(c,r):
