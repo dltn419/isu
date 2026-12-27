@@ -33,12 +33,13 @@ from server import app
 PUBLIC={'/api/health','/api/demo','/api/league-demo','/api/spectator','/api/docs','/api/docs/oauth2-redirect'}
 LOGIN={'/api/admin/login','/api/join'}
 CREATE='/api/rooms'
-CLIENT=httpx.Client(trust_env=False,timeout=httpx.Timeout(12.0,connect=5.0))
+CLIENT=httpx.Client(trust_env=False,timeout=httpx.Timeout(12.0,connect=5.0),
+                    limits=httpx.Limits(max_connections=48,max_keepalive_connections=20,keepalive_expiry=35.))
 RECENT=OrderedDict()
 BATCHES={}
 # Use the private, uncached object's strong ETag as the optimistic write
 # precondition. Older validators fall back to metadata after a failed CAS.
-VALIDATOR='{}'
+VALIDATOR='"{}"'
 GROUPABLE={'/api/join','/api/orders','/api/day/complete','/api/rival'}
 MUTEX=threading.Lock()
 WRITERS=[threading.Lock() for _ in range(64)]
@@ -131,7 +132,6 @@ def fetch_room(code,brief=False,writing=False):
 
 
 def save_room(code,payload,etag):
-    global VALIDATOR
     store,headers=credentials()
     headers.update({'x-api-version':'13','x-vercel-blob-access':'private',
                     'x-content-type':'application/octet-stream','x-add-random-suffix':'0',
@@ -148,7 +148,6 @@ def save_room(code,payload,etag):
         raise StoreError('put',result.status_code)
     new_tag=result.json().get('etag')
     if new_tag:
-        VALIDATOR='"{}"' if new_tag.startswith('"') else '{}'
         remember(code,payload,new_tag,True)
     else:
         with MUTEX:
@@ -326,10 +325,21 @@ class RoomStorage:
                 validated=time.monotonic()
                 merged=0
                 if trading and not advanced and batch['orders']:
-                    merged,committed=await order_batch.gather(code,etag,batch['orders'],attempt)
-                    if committed:
-                        # Read back the actual fill IDs, cash and ledger.
-                        raise SaveConflict()
+                    peers,following=await order_batch.gather(code,etag,batch['orders'],attempt)
+                    if following:
+                        # Read the durable object directly. Never infer a fill
+                        # from a cache notification, timeout or other process.
+                        deadline=time.monotonic()+2.25
+                        await asyncio.sleep(.88)
+                        while True:
+                            new_payload,current=await asyncio.to_thread(fetch_room,code,False,False)
+                            if not current or current.strip('"')!=etag.strip('"'):
+                                raise SaveConflict()
+                            if time.monotonic()>=deadline:
+                                break
+                            await asyncio.sleep(.125)
+                    if peers:
+                        merged=await asyncio.to_thread(order_batch.apply,peers)
                 saving=time.monotonic()
                 # When another worker already stored all our order IDs, the
                 # current snapshot contains our receipts. No second PUT.
@@ -337,13 +347,10 @@ class RoomStorage:
                 if advanced or changed:
                     saved_code,data=await asyncio.to_thread(pack,db,code)
                     await asyncio.to_thread(save_room,saved_code,data,etag)
-                    if merged:
-                        await order_batch.committed(code,etag)
                 if trading:
                     metrics=(f'fetch;dur={(fetched-started)*1000:.1f}, game;dur={(validated-fetched)*1000:.1f}, '
                              f'gather;dur={(saving-validated)*1000:.1f}, save;dur={(time.monotonic()-saving)*1000:.1f}, '
-                             f'tries;desc="{attempt+1}", batch;desc="{len(batch["orders"])+merged}", '
-                             f'format;desc="{len(VALIDATOR or "")}"')
+                             f'tries;desc="{attempt+1}", batch;desc="{len(batch["orders"])+merged}"')
                     for messages in results:
                         messages[0]['headers'].append((b'server-timing',metrics.encode()))
                 return results

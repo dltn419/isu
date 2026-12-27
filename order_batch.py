@@ -35,6 +35,7 @@ def _signature(key, payload):
 
 def _prefix(code, etag):
     deployment = os.environ.get('VERCEL_DEPLOYMENT_ID', 'local')
+    etag = etag.removeprefix('W/').strip('"')
     return server.digest(f'{deployment}:{code}:{etag}') + '-'
 
 
@@ -61,7 +62,8 @@ async def _get(prefix, pid):
     return pid, data['order']
 
 
-def _apply(room, peers):
+def apply(peers):
+    room, _ = _roster()
     added = 0
     for peer in peers:
         if not peer or isinstance(peer, BaseException):
@@ -81,11 +83,11 @@ def _apply(room, peers):
 
 async def gather(code, etag, orders, attempt):
     if not CACHE or not etag or not orders:
-        return 0, False
+        return [], False
     own = dict(orders)
-    room, ids = _roster()
+    _, ids = _roster()
     if not (len(own) < len(ids) <= LIMIT):
-        return 0, False
+        return [], False
     prefix = _prefix(code, etag)
     try:
         # No cross-account dependencies for instant fills. Never import
@@ -98,36 +100,12 @@ async def gather(code, etag, orders, attempt):
         ), return_exceptions=True), .24)
     except Exception:
         # A slow/unavailable cache must not prevent settlement.
-        return 0, False
+        return [], False
     found = [p for p in peers if p and not isinstance(p, BaseException)]
     if not found:
-        return 0, False
-    # Prefer a single writer for each set. This is not a lock. A lost hint
-    # just lets another worker try the same guarded write.
+        return [], False
+    # The smallest participating account should write first. Every other
+    # worker can still take over if it disappears. A hint cannot prove a fill.
     if not attempt and min(p[0] for p in found) < min(own):
-        if await await_commit(prefix):
-            return 0, True
-    return await asyncio.to_thread(_apply, room, found), False
-
-
-async def await_commit(prefix):
-    """A hint to re-read the authoritative snapshot, never proof of settlement."""
-    deadline = time.monotonic() + 1.92
-    await asyncio.sleep(.85)
-    try:
-        while time.monotonic() < deadline:
-            if await asyncio.wait_for(CACHE.get(prefix+'saved'), .15):
-                return True
-            await asyncio.sleep(.065)
-    except Exception:
-        pass
-    return False
-
-
-async def committed(code, etag):
-    if not CACHE:
-        return
-    try:
-        await asyncio.wait_for(CACHE.set(_prefix(code, etag)+'saved', True, {'ttl':TTL, 'name':'batch-saved'}), .14)
-    except Exception:
-        pass
+        return found, True
+    return found, False
