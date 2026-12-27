@@ -32,7 +32,7 @@ from server import app
 
 PUBLIC={'/api/health','/api/demo','/api/league-demo','/api/spectator','/api/docs','/api/docs/oauth2-redirect'}
 LOGIN={'/api/admin/login','/api/join'}
-CREATE='/api/rooms'
+CREATE={'/api/rooms','/api/solo'}
 CLIENT=httpx.Client(trust_env=False,timeout=httpx.Timeout(12.0,connect=5.0),
                     limits=httpx.Limits(max_connections=48,max_keepalive_connections=20,keepalive_expiry=35.))
 RECENT=OrderedDict()
@@ -203,7 +203,7 @@ class RoomStorage:
         request=Request(scope,receive)
         body=await request.body()
         auth=request.headers.get('authorization','')
-        creating=path==CREATE and request.method=='POST'
+        creating=path in CREATE and request.method=='POST'
         code=None
         if not creating:
             if path in LOGIN:
@@ -213,13 +213,13 @@ class RoomStorage:
                     return await error('방 코드를 확인하세요.',400)(scope,receive,send)
             else:
                 code=auth.removeprefix('Bearer ').strip().split('.',1)[0]
-            if not re.fullmatch('[A-F0-9]{6}',code):
+            if not re.fullmatch('[A-F0-9]{6}',code) and not (path not in LOGIN and re.fullmatch('S[A-F0-9]{24}',code)):
                 return await error('방 코드를 확인하세요.' if path in LOGIN else '로그인이 필요합니다.',
                                    400 if path in LOGIN else 401)(scope,receive,send)
         # Requests already waiting in this process can share one conditional
         # save. Each request still authenticates and executes independently.
         started=time.monotonic()
-        groupable=path in GROUPABLE and request.method=='POST'
+        groupable=path in GROUPABLE and request.method=='POST' and not code.startswith('S')
         key=(code,path)
         ticket=Future()
         scope['haru_request_id']=secrets.token_hex(16)
@@ -337,7 +337,7 @@ class RoomStorage:
                         server._order_batch.reset(context)
                 validated=time.monotonic()
                 merged=0
-                if trading and not advanced and batch['orders']:
+                if trading and not advanced and batch['orders'] and not code.startswith('S'):
                     peers,following=await order_batch.gather(code,etag,batch['orders'],attempt)
                     if following:
                         # Read the durable object directly. Never infer a fill

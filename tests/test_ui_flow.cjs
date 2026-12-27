@@ -20,7 +20,7 @@ async function build(role, search=process.env.HARU_DESIGN?'?design='+process.env
   if(role !== 'demo') w.localStorage.setItem('haru_token', 'unit-test');
   w.fetch = async (url, options={}) => {
     calls.push({url, options});
-    let data = url === '/api/state' ? state : url === '/api/progression' ? {...state.progression,design:state.room.design||'classic',day:state.room.day,phase:state.room.phase,generation:state.room.generation||0,server_time:Date.now()/1000} : url === '/api/demo' ? fixture.demo :
+    let data = url === '/api/state' ? state : url === '/api/progression' ? {...state.progression,design:state.room.design||'classic',day:state.room.day,phase:state.room.phase,generation:state.room.generation||0,server_time:Date.now()/1000} : ['/api/demo','/api/league-demo'].includes(url) ? fixture.demo :
       url.startsWith('/api/history/') ? fixture.history :
       url.startsWith('/api/admin/student/') ? (role.startsWith('final_')?fixture.final_preview:fixture.preview) :
       {ok:true, status:'offline', message:'isolated test'};
@@ -40,7 +40,7 @@ async function build(role, search=process.env.HARU_DESIGN?'?design='+process.env
     }
     return {ok:true, json:async () => structuredClone(data)};
   };
-  for(const name of ['design.js','core.js','guides.js','trade.js','ending.js','spectator.js','research.js']) {
+  for(const name of ['design.js','core.js','guides.js','trade.js','ending.js','spectator.js','league.js','solo.js','research.js']) {
     const script = w.document.createElement('script');
     script.textContent = fs.readFileSync(path.join(root,name), 'utf8');
     w.document.body.appendChild(script);

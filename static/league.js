@@ -156,7 +156,7 @@ function leagueUpdate(){
  $('#lg-size').textContent=label;
  $('.lg-order').inert=tradeSubmitting;
  $('#lg-submit').disabled=tradeSubmitting||S.demo||S.role!=='player';
- $('#lg-submit').textContent=tradeSubmitting?'주문 처리 중…':n?label+' 확인하기':data.player.day_ready?'다시 선택하기':label+' · 오늘 완료';
+ $('#lg-submit').textContent=tradeSubmitting?'주문 처리 중…':n?label+' 확인하기':isSolo()?(S.room.day===23?'주문 없이 결산하기':held?'그대로 유지하고 다음 날':'오늘은 쉬고 다음 날'):data.player.day_ready?'다시 선택하기':label+' · 오늘 완료';
  document.querySelectorAll('.lg-order .lg-chips button').forEach(b=>b.classList.toggle('picked',b.textContent===reason));
  $('#lg-after').innerHTML=`<div class="lg-line"><span>남길 주식 <b>${number(after)}주</b></span><span>남는 현금 <b>${money(cash-n*a.price-fee)}</b></span></div>
  <div class="lg-outcome"><b>${c?'실패 / 성공':'주가 −5% / ＋5% 가정'}</b><strong>${ldelta(estimate(c?c.down:-5))} / ${ldelta(estimate(c?c.up:5))}</strong></div>
@@ -175,7 +175,7 @@ async function leagueSubmit(){
   const receipt=await sendOrder({asset:k,qty:Math.abs(n),side:n>0?'buy':'sell',reason:why,evidence_ids:[id],expected_day:day,expected_price:a.price});
   if(!receipt||!leagueDesk||leagueDesk.day!==day)return;
   Object.assign(leagueDesk,{delta:0,reason:'',extra:''});leagueTone('trade');
-  render();toast('거래와 근거를 저장했어요. 선택을 모두 마치면 오늘 완료를 눌러요.');
+  render();toast(isSolo()?'거래와 근거를 저장했어요. 다른 회사도 살펴보거나 다음 날로 넘어가세요.':'거래와 근거를 저장했어요. 선택을 모두 마치면 오늘 완료를 눌러요.');
  }catch(e){toast(e.message);await refresh()}finally{tradeSubmitting=false;leagueUpdate()}
 }
 function leagueVotes(){
@@ -215,9 +215,11 @@ function leagueReview(personal=true){
 
 function leagueHome(){
  const p=S.player,finished=S.room.phase==='finished';
+ if(isSolo()&&finished)return `<div class="lg-wrap">${soloResult()}${leagueStory()}${leagueReview()}${leagueBots(false)}</div>`;
  return `<div class="lg-wrap">
  <div class="lg-wealth"><b>${S.room.day}일차</b><span>총자산 <b>${money(p.net)}</b></span><span>주문 가능 <b>${money(p.cash)}</b></span><span>수익 <b>${Math.abs(p.profit/S.room.start_cash)<.0005?ldelta(p.profit):pct(p.profit/S.room.start_cash*100)}</b></span>
- <button class="lg-option" onclick="go('earnings')">분기 실적</button>${leagueSoundButton()}${!S.demo&&S.role==='player'&&S.room.phase==='trading'?`<button class="btn dark sm" onclick="setReady(${!p.day_ready})">${p.day_ready?'✓ 완료 · 다시 선택':'오늘 선택 완료'}</button>`:''}</div>
+ <button class="lg-option" onclick="go('earnings')">분기 실적</button>${leagueSoundButton()}${isSolo()?soloButton():!S.demo&&S.role==='player'&&S.room.phase==='trading'?`<button class="btn dark sm" onclick="setReady(${!p.day_ready})">${p.day_ready?'✓ 완료 · 다시 선택':'오늘 선택 완료'}</button>`:''}</div>
+ ${isSolo()?soloScores():''}
  ${leagueStory()}
  ${S.room.day%6===0?leagueReview():''}
  ${finished?'':leagueDeskView()}${leagueVotes()}

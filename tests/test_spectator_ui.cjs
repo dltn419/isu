@@ -10,13 +10,13 @@ async function build({teacher=false,url='http://localhost/',roomCash=100000,dela
  Object.defineProperty(w.document,'visibilityState',{configurable:true,get:()=> 'visible'});
  if(teacher)w.localStorage.setItem('haru_token','teacher-test');
  w.fetch=async(url,options={})=>{calls.push({url,options});if(url==='/api/state'&&delayState)await new Promise(resolve=>setTimeout(resolve,20));let data=url.startsWith('/api/spectator')?(new URL(url,'http://localhost').searchParams.get('start_cash')==='500000'?fundedReplay:replay):url==='/api/state'?{...fixture.teacher,room:{...fixture.teacher.room,start_cash:roomCash}}:url==='/api/demo'?fixture.demo:{ok:true,status:'offline'};return{ok:true,status:200,json:async()=>structuredClone(data)}};
- for(const name of ['design.js','core.js','guides.js','trade.js','ending.js','spectator.js','research.js']){const el=w.document.createElement('script');el.textContent=fs.readFileSync(path.join(root,name),'utf8');w.document.body.appendChild(el)}
+ for(const name of ['design.js','core.js','guides.js','trade.js','ending.js','spectator.js','league.js','solo.js','research.js']){const el=w.document.createElement('script');el.textContent=fs.readFileSync(path.join(root,name),'utf8');w.document.body.appendChild(el)}
  await tick();return{dom,w,errors,calls};
 }
 (async()=>{
  {
   const {dom,w,errors,calls}=await build(),d=w.document;
-  assert.ok([...d.querySelectorAll('button')].some(b=>b.textContent.includes('AI 3명 투자 구경하기')));
+  assert.ok([...d.querySelectorAll('button')].some(b=>b.textContent.includes('AI 투자 연습 경기 보기')));
   w.openSpectator();await tick();
   assert.equal(w.spectatorActive(),true);assert.equal(w.eval('spectator.loading'),false);
   assert.equal(d.querySelectorAll('.watch-bot').length,3);assert.equal(w.eval('spectator.dayIndex'),0);

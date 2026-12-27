@@ -289,30 +289,46 @@ def share(authorization:str|None=Header(None)):
 
 @app.post('/api/rooms')
 def create_room(b:CreateRoom):
+ return initialize_game(b)
+
+@app.post('/api/solo')
+def start_solo():
+ # Only this entry point can start a solo market. It has no classroom login.
+ b=CreateRoom(name='혼자하기',password=secrets.token_urlsafe(32),mode='league')
+ player=initialize_game(b,solo=True)
+ return {'token':player['token'],'state':state('Bearer '+player['token'])}
+
+def initialize_game(b,solo=False):
  with conn() as c:
   c.execute('BEGIN IMMEDIATE')
   for i in range(12):
-   code=secrets.token_hex(3).upper()
+   code='S'+secrets.token_hex(12).upper() if solo else secrets.token_hex(3).upper()
    if not one(c,'SELECT id FROM rooms WHERE code=?',(code,)):break
   secret=issue_token(code)
-  cur=c.execute('INSERT INTO rooms(name,code,admin_hash,start_cash,seed,created,bond_interest_version,design,mode) VALUES(?,?,?,?,?,?,2,?,?)',(b.name.strip(),code,digest(b.password),b.start_cash,secrets.randbelow(1000000000),now(),b.design,b.mode))
+  cur=c.execute('INSERT INTO rooms(name,code,admin_hash,start_cash,seed,created,bond_interest_version,design,mode) VALUES(?,?,?,?,?,?,2,?,?)',(b.name.strip(),code,digest(b.password),b.start_cash,secrets.randbelow(1000000000),now(),b.design,'solo' if solo else b.mode))
   rid=cur.lastrowid
   c.execute('INSERT INTO room_progression(room_id) VALUES(?)',(rid,))
   c.executemany('INSERT INTO prices(room_id,day,asset,price,change) VALUES(?,1,?,?,0)',[(rid,a['id'],a['initial']) for a in ASSETS])
-  c.execute('INSERT INTO sessions(token_hash,room_id,player_id,role,created) VALUES(?,?,NULL,?,?)',(digest(secret),rid,'admin',now()))
+  if solo:
+   pid=c.execute('INSERT INTO players(room_id,name,pin_hash,cash,created) VALUES(?,?,?,?,?)',
+                 (rid,'나',digest(secrets.token_urlsafe(32)),b.start_cash,now())).lastrowid
+   c.execute('INSERT INTO daily_values VALUES(?,?,?,?,?)',(rid,pid,1,b.start_cash,b.start_cash))
+   c.execute('INSERT INTO sessions VALUES(?,?,?,?,?)',(digest(secret),rid,pid,'player',now()))
+  else:
+   c.execute('INSERT INTO sessions(token_hash,room_id,player_id,role,created) VALUES(?,?,NULL,?,?)',(digest(secret),rid,'admin',now()))
   seed=one(c,'SELECT seed FROM rooms WHERE id=?',(rid,))['seed']
   if b.mode=='classic':
    publish_dynamic_news(c,rid,1,seed,'neutral')
    breaking_news.ensure_plan(c,rid,seed)
   else:
    league.publish(c,rid,1,seed,'neutral',ASSETS)
-  log(c,rid,1,'create','교사가 게임방 생성')
- return {'token':secret,'code':code,'role':'admin'}
+  log(c,rid,1,'create','혼자하기 시작' if solo else '교사가 게임방 생성')
+ return {'token':secret,'code':code,'role':'player' if solo else 'admin'}
 @app.post('/api/admin/login')
 def admin_login(b:AdminLogin):
  with conn() as c:
   r=one(c,'SELECT * FROM rooms WHERE code=?',(b.code.upper().strip(),))
-  if not r or digest(b.password)!=r['admin_hash']:err('방 코드 또는 비밀번호가 틀렸습니다.',401)
+  if not r or r['mode']=='solo' or digest(b.password)!=r['admin_hash']:err('방 코드 또는 비밀번호가 틀렸습니다.',401)
   token=issue_token(r['code'])
   c.execute('INSERT INTO sessions VALUES(?,?,?,?,?)',(digest(token),r['id'],None,'admin',now()))
  return {'token':token,'role':'admin','code':r['code']}
@@ -321,7 +337,7 @@ def join(b:Join):
  with conn() as c:
   c.execute('BEGIN IMMEDIATE')
   r=one(c,'SELECT * FROM rooms WHERE code=?',(b.code.upper().strip(),))
-  if not r:err('게임방을 찾을 수 없습니다.',404)
+  if not r or r['mode']=='solo':err('게임방을 찾을 수 없습니다.',404)
   if r['phase']=='finished':err('종료된 게임방입니다.')
   name=b.name.strip(); p=one(c,'SELECT * FROM players WHERE room_id=? AND name=?',(r['id'],name))
   if p:
@@ -395,12 +411,18 @@ def state(authorization:str|None=Header(None)):
   league_on=r['mode']!='classic'
   if league_on:
    out['league']=league.public(c,r,s['player_id'])
-   if r['mode']=='league':out['assets']=[a for a in out['assets'] if a['id'] not in league.RESTRICTED]
+   if r['mode'] in ('league','solo'):out['assets']=[a for a in out['assets'] if a['id'] not in league.RESTRICTED]
+  if r['mode']=='solo':
+   out['ranking']=league.standing(out['player']['net'],[b['net'] for b in out['league']['bots']])
+   if out['finale']:
+    league.solo_finale(out['finale'],out['league']['bots'],r['start_cash'])
   cutoff=out['league']['closed'] if league_on else r['day']
   activity=guides.market_activity(c,r['id'],cutoff)
   if league_on and (cutoff==0 or out['players_count']<5):
    activity.update(items=[],source='마감 후 5명 이상일 때 공개',start_day=max(1,cutoff-2),end_day=max(1,cutoff))
   out.update(guides.public_guides(out,activity))
+  if r['mode']=='solo':
+   out['guides']=[g for g in out['guides'] if g['id']!='observer']
   return out
 @app.get('/api/admin/student/{pid}')
 def admin_student(pid:int,authorization:str|None=Header(None)):
@@ -438,6 +460,19 @@ def set_rival(b:RivalIn,authorization:str|None=Header(None),x_haru_game_generati
   c.execute('INSERT OR REPLACE INTO league_rivals VALUES(?,?,?,?)',(r['id'],s['player_id'],b.quarter,b.rival))
   return {'ok':True}
 
+@app.post('/api/solo/next')
+def solo_next(authorization:str|None=Header(None),x_haru_expected_day:int=Header(...),x_haru_game_generation:int=Header(...)):
+ s=session(authorization)
+ with conn() as c:
+  c.execute('BEGIN IMMEDIATE')
+  r=one(c,'SELECT * FROM rooms WHERE id=?',(s['room_id'],))
+  if s['role']!='player' or r['mode']!='solo':err('혼자하기에서만 진행할 수 있어요.',403)
+  check_game_generation(c,s,x_haru_game_generation,x_haru_expected_day)
+  if r['phase']!='trading' or r['day']>=24:err('이미 결산이 끝났어요.',409)
+  advance_room(c,r)
+ # Send the new day with this save, without another request.
+ return state(authorization)
+
 @app.post('/api/day/complete')
 def day_complete(authorization:str|None=Header(None),x_haru_game_generation:int|None=Header(None),x_haru_expected_day:int|None=Header(None)):
  s=session(authorization)
@@ -446,6 +481,7 @@ def day_complete(authorization:str|None=Header(None),x_haru_game_generation:int|
   c.execute('BEGIN IMMEDIATE')
   check_game_generation(c,s,x_haru_game_generation,x_haru_expected_day)
   r=one(c,'SELECT * FROM rooms WHERE id=?',(s['room_id'],))
+  if r['mode']=='solo':err('혼자하기에서는 다음 날로 진행해 주세요.')
   if r['phase']!='trading':err('오늘은 선택 완료를 표시할 수 없습니다.')
   c.execute('INSERT OR IGNORE INTO day_ready(room_id,player_id,day,created) VALUES(?,?,?,?)',(s['room_id'],s['player_id'],r['day'],now()))
   advanced=progression.maybe_advance(c,r,advance_room)
@@ -485,6 +521,9 @@ def order_result(c,r,pid,oid,note_id,price,fee,settlement,resumed,include_update
  if include_updates:
   view=player_view(c,r,pid,room_rankings(c,r))
   view['progression']=progression.snapshot(c,r)
+  if r['mode']=='solo':
+   bots=league.public(c,r,pid)['bots']
+   view['ranking']=league.standing(view['player']['net'],[b['net'] for b in bots])
   result.update(updates=view,code=r['code'],day=r['day'],generation=r['generation'])
  return result
 
@@ -522,7 +561,7 @@ def execute_order(b,s,x_haru_game_generation,x_haru_expected_day):
   check_game_generation(c,s,x_haru_game_generation,x_haru_expected_day)
   rid=s['room_id'];pid=s['player_id'];r=one(c,'SELECT * FROM rooms WHERE id=?',(rid,))
   if r['phase']!='trading':err('현재 주문 가능한 상태가 아닙니다.')
-  if r['mode']=='league' and b.asset in league.RESTRICTED:err('2배 상품은 자유 시장에서만 거래할 수 있어요.')
+  if r['mode'] in ('league','solo') and b.asset in league.RESTRICTED:err('2배 상품은 자유 시장에서만 거래할 수 있어요.')
   if r['mode']!='classic' and r['day']>=24:err('마지막 주문은 23일차까지예요.')
   evidence=validate_evidence(c,rid,r['day'],b.evidence_ids)
   if len(b.reason.strip())<2:err('투자 이유를 2자 이상 적어주세요.')

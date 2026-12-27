@@ -159,9 +159,31 @@ def public(c,r,pid=None):
             previous=hist[d-7] if d>6 else start
             value=hist[d-1] if len(hist)>=d else traders.mark(book,traders.observations(m))
             ai_rates[b]=100*(value-previous)/max(1,previous)
-        chapters.append(dict(story=story,rank=rank,gain=gain,total=len(gains),effects=effects,
+        count=len(gains)
+        if r['mode']=='solo' and gain is not None:
+            rank=standing(gain, list(ai_rates.values()))['rank']
+            count=1+len(ai_rates)
+            before=after=None
+        chapters.append(dict(story=story,rank=rank,gain=gain,total=count,effects=effects,
                              before=before,after=after,rates=ai_rates,rival=rivals.get(d//6),
                              leaders=sorted(gains.values(),reverse=True)[:3] if len(gains)>=5 else []))
         scores=current
     return dict(story=m['story'],clues=m['clues'],bots=bots,closed=closed,votes=votes,
                 vote_asset=result.get('asset'),chapters=chapters,rival=rivals.get(m['quarter']))
+
+
+def standing(net, others):
+    return {'rank':1+sum(v>net for v in others),'total':len(others)+1,'tied':net in others,
+            'basis':'investment_return'}
+
+
+def solo_finale(report, bots, start):
+    """Combine the settled books for display. AI trades never touch the player's ledger."""
+    entries=report['standings']
+    for bot in bots:
+        profit=bot['net']-start
+        entries.append(dict(player_id='ai-'+bot['id'],name=bot['name'],net=bot['net'],
+                            profit=profit,return_pct=100*profit/start,fees=bot['fees']))
+    entries.sort(key=lambda entry:-entry['net'])
+    for entry in entries:
+        entry.update(standing(entry['net'],[p['net'] for p in entries if p is not entry]))

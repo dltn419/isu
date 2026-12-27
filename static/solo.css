@@ -1,0 +1,107 @@
+/* Solo game, shared with the classroom league's day and order views. */
+.solo-hidden{display:none!important}
+.auth-form:has(.solo-entry)>.sub{margin-bottom:16px}
+.solo-entry{display:flex;align-items:center;gap:5px;padding:0 6px 0 0;margin:0 0 20px;border-radius:16px;background:#103c42;color:#f7fffa;box-shadow:0 5px 12px #08383911}
+.solo-entry button,.solo-leave,.solo-next{touch-action:manipulation}
+.solo-start{display:flex;flex:1;min-width:0;align-items:center;gap:13px;border:0;background:transparent;color:inherit;text-align:left;padding:13px 12px 13px 15px;border-radius:16px;font-family:inherit}
+.solo-entry:hover{background:#155059}
+.solo-start b,.solo-start small{display:block}
+.solo-start b{font-size:18px;font-weight:800;letter-spacing:-.5px}
+.solo-start small{font-size:12px;font-weight:500;color:#c5e9db;line-height:1.5;margin-top:2px;word-break:keep-all}
+.solo-icon{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;flex-shrink:0;background:#23595a;color:#a5f2c8}
+.solo-start>.icon{margin-left:auto;width:24px;height:24px;color:#adf7cf}
+.solo-again{flex-shrink:0;font-size:13px;font-weight:700;border:1px solid #61928c;background:none;padding:10px 11px;border-radius:10px;margin-right:6px;color:white}
+.solo-loading{position:fixed;inset:0;background:#112f3642;z-index:1200;display:grid;place-items:center;pointer-events:all;backdrop-filter:blur(2px)}
+.solo-loading>div{display:flex;align-items:center;gap:13px;background:#113944;color:white;padding:18px 22px;border-radius:16px;font-size:15px;box-shadow:0 12px 44px #021d2633;max-width:92vw}
+.solo-loading i{display:block;flex-shrink:0;width:22px;height:22px;border-radius:50%;border:3px solid #ffffff40;border-top-color:#98f0c1;animation:solo-loop .9s linear infinite}
+@keyframes solo-loop{to{transform:rotate(360deg)}}
+.solo-leave{padding:8px 12px;background:#f3f8f6;border:1px solid #d4e7e1;border-radius:10px;color:#15514e;font-weight:700;font-size:13px;white-space:nowrap}
+.lg-wealth .solo-next,.solo-day .solo-next{background:#0b6b56;color:#fff;font-size:14px;padding:9px 14px;border-radius:10px;white-space:nowrap}
+.solo-next .icon{margin-left:3px}
+.solo-score{display:grid;grid-template-columns:1.5fr repeat(4,1fr);align-items:center;gap:6px;background:#123841;color:white;border-radius:14px;padding:8px}
+.solo-goal{padding-left:10px;font-size:15px}
+.solo-goal small{display:block;font-size:12px;line-height:1.45;color:#b5ded3;margin-top:2px}
+.solo-rank{background:#ffffff0e;padding:7px 12px;display:grid;gap:3px;border-radius:9px;line-height:1.3}
+.solo-rank span{font-size:13px;font-weight:750}
+.solo-rank small{font-size:12px;color:#b4d5d6;float:right}
+.solo-rank strong{font-size:16px;letter-spacing:-.35px}
+.solo-place i,.solo-rank i{display:inline-block;width:9px;height:9px;background:var(--who);border-radius:50%;margin-right:6px}
+.solo-rank:not(.mine) i{outline:1px solid #ffffff65}
+.solo-rank.mine{background:#aef2ce;color:#113f39}
+.solo-rank.mine small{color:#144f42}
+.solo-finish{display:grid;gap:12px}
+.solo-result{border-radius:18px;display:flex;align-items:center;justify-content:space-between;padding:24px 28px;background:linear-gradient(112deg,#0d3543,#10594f);color:#fff;gap:18px}
+.solo-result small{color:#adf0d7;font-size:14px;font-weight:700}
+.solo-result h2{font-size:clamp(29px,3vw,44px);margin:5px 0 12px;color:#fff;letter-spacing:-1.2px}
+.solo-result strong{font-size:23px;font-variant-numeric:tabular-nums;margin-right:6px}
+.solo-result span{color:#aff4d1;font-weight:bold;display:inline-block}
+.solo-result p{font-size:13px;color:#d4e6e5;margin-bottom:0}
+.solo-result>div:last-child{display:grid;gap:10px;justify-items:center;flex-shrink:0}
+.solo-result .btn{background:#aef2ce;color:#123f3d;padding:13px 22px;font-size:17px}
+.solo-result .text-btn{color:white}
+.solo-board{display:grid;grid-template-columns:1fr 1.23fr;gap:12px}
+.solo-board>div{border-radius:15px;border:1px solid var(--border);background:var(--paper);padding:17px;min-width:0}
+.solo-board h3{font-size:17px;margin:0 0 12px;letter-spacing:-.4px}
+.solo-board h3 small{font-size:12px;color:#58756f;font-weight:500;margin-left:6px}
+.solo-place{display:grid;grid-template-columns:60px 1fr 1.25fr 65px;align-items:center;padding:10px 8px;font-size:14px;border-radius:8px;white-space:nowrap}
+.solo-place>span,.solo-place small{font-size:12px;color:#58736e;font-weight:650}
+.solo-place strong,.solo-place small{text-align:right}
+.solo-place.mine{background:#daf8e9;color:#0c624e}
+.solo-chart{display:block;width:100%;height:auto;margin:auto}
+.solo-links{display:flex;gap:8px;flex-wrap:wrap}
+.solo-finish .finale-highlights{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
+@media(max-height:895px) and (min-width:821px){
+ .auth-shell:has(.solo-entry) .auth-form-wrap{padding:20px}
+ .auth-form:has(.solo-entry) .seg{margin-bottom:14px}
+ .auth-form:has(.solo-entry) .auth-small{margin-top:15px;padding-top:12px}
+ .auth-form:has(.solo-entry) .auth-hint{margin-top:10px}
+ .auth-form:has(.solo-entry) .input{padding:10px 12px}
+ .auth-form:has(.solo-entry) .btn{height:42px}
+ .auth-form:has(.solo-entry) button.submit{margin-top:15px}
+ .solo-entry{margin-bottom:15px}
+ .solo-start{padding:10px 12px}
+}
+@media(max-width:1100px){
+ .solo-score{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .solo-goal{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:7px;padding:2px 7px}
+ .solo-goal small{text-align:right;margin:0}
+ .solo-board{grid-template-columns:1fr 1fr}
+}
+@media(max-width:910px){
+ .solo-board{grid-template-columns:minmax(0,1fr)}
+ .solo-rank{padding:7px}
+ .solo-rank strong{font-size:14px}
+ .solo-score .solo-rank small{font-size:11px}
+ .solo-leave{font-size:12px;padding:7px 9px}
+}
+@media(max-width:610px){
+ .solo-result{display:grid;padding:18px}
+ .solo-result>div:last-child{display:flex;gap:18px}
+ .solo-score{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+ .solo-rank{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:3px 7px;padding:7px 9px}
+ .solo-rank strong,.solo-rank span{font-size:13px}
+ .solo-rank span small{float:none;font-weight:500}
+ .solo-goal{font-size:13px}
+ .solo-goal small{font-size:11px}
+ .solo-rank i{width:7px;height:7px;margin-right:4px}
+ .solo-start b{font-size:16px}
+ .solo-start small{font-size:11px}
+ .solo-start{gap:9px;padding:11px 9px 11px 12px}
+ .solo-entry:has(.solo-again) .solo-start>.icon{display:none}
+ .solo-place{font-size:13px;padding:10px 6px;grid-template-columns:56px 1fr 1.2fr 57px}
+ .solo-place small{font-size:11px}
+ .solo-board>div{padding:13px}
+ .top-meta:has(.solo-leave) .live,.top-meta:has(.solo-leave) .text-btn{display:none}
+ .auth-form:has(.solo-entry) .seg,.auth-form:has(.solo-entry)>.sub,.solo-entry{margin-bottom:15px}
+ .solo-day{display:flex;justify-content:space-between;flex-wrap:wrap}
+ .solo-day .btn{width:auto}
+}
+@media(max-width:400px){
+ .solo-rank small{display:none}
+ .solo-rank strong{font-size:12px}
+ .solo-rank{padding:7px 6px}
+ .solo-again{font-size:12px;padding:9px}
+ .solo-icon{width:35px;height:38px}
+ .workspace:has(.solo-leave) .topbar .wordmark span{display:none}
+}
+@media(prefers-reduced-motion:reduce){.solo-loading i{animation:none}}

@@ -70,4 +70,17 @@ def go():
         assert call('league-demo')['room']['day']==5
         print('snapshot bytes',len(store[room['code']][0]))
 
+    solo=call('solo',body={})
+    single=auth(solo)
+    assert solo['state']['room']['mode']=='solo' and solo['state']['ranking']['total']==4
+    h={**single,'X-Haru-Expected-Day':'1','X-Haru-Game-Generation':'0'}
+    assert call('state',single)['room']['day']==1
+    call('join',body=dict(name='outsider',code=solo['state']['room']['code'],pin='3344'),code=400)
+    fill(h)
+    second_day=call('solo/next',h,{})
+    assert second_day['room']['day']==2 and second_day['holdings'][0]['qty']==1
+    call('solo/next',h,{},409)
+    assert call('state',single)['room']['day']==2 and call('state',auth(other))['room']['day']==1
+    print('solo create, order, advance, stale retry, isolation OK',flush=True)
+
 if __name__=='__main__':go()

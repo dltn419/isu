@@ -17,7 +17,7 @@ async function setDayReady(v){
  if(v&&!confirm('오늘의 투자 선택을 마쳤나요? 완료 후에는 다시 선택하기 전까지 거래할 수 없습니다.'))return;
  try{await api(v?'/day/complete':'/day/reopen',{method:'POST'});toast(v?'오늘 선택 완료! 교사에게 표시됩니다.':'선택 완료를 취소했습니다. 다시 거래할 수 있어요.');await refresh()}catch(e){toast(e.message)}
 }
-function logout(){leagueBroadcast=false;leagueDesk=null;clearGameDrafts();token='';S=null;localStorage.removeItem('haru_token');render()}
+function logout(){if(isSolo())return leaveSolo();leagueBroadcast=false;leagueDesk=null;clearGameDrafts();token='';S=null;localStorage.removeItem('haru_token');render()}
 const assetsById=new WeakMap();
 function asset(id){
  const assets=S.assets;
