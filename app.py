@@ -36,7 +36,9 @@ CREATE='/api/rooms'
 CLIENT=httpx.Client(trust_env=False,timeout=httpx.Timeout(12.0,connect=5.0))
 RECENT=OrderedDict()
 BATCHES={}
-VALIDATOR=None
+# Use the private, uncached object's strong ETag as the optimistic write
+# precondition. Older validators fall back to metadata after a failed CAS.
+VALIDATOR='{}'
 GROUPABLE={'/api/join','/api/orders','/api/day/complete','/api/rival'}
 MUTEX=threading.Lock()
 WRITERS=[threading.Lock() for _ in range(64)]
@@ -129,6 +131,7 @@ def fetch_room(code,brief=False,writing=False):
 
 
 def save_room(code,payload,etag):
+    global VALIDATOR
     store,headers=credentials()
     headers.update({'x-api-version':'13','x-vercel-blob-access':'private',
                     'x-content-type':'application/octet-stream','x-add-random-suffix':'0',
@@ -145,6 +148,7 @@ def save_room(code,payload,etag):
         raise StoreError('put',result.status_code)
     new_tag=result.json().get('etag')
     if new_tag:
+        VALIDATOR='"{}"' if new_tag.startswith('"') else '{}'
         remember(code,payload,new_tag,True)
     else:
         with MUTEX:
@@ -265,7 +269,7 @@ class RoomStorage:
             try:
                 return await self.run(group,code,path,attempt)
             except SaveConflict:
-                if attempt==2:
+                if attempt==1:
                     VALIDATOR=None
                 await asyncio.sleep(random.uniform(.005,.025) if path=='/api/orders'
                                     else random.uniform(.025,min(.85,.09*(attempt+1))))
@@ -322,7 +326,10 @@ class RoomStorage:
                 validated=time.monotonic()
                 merged=0
                 if trading and not advanced and batch['orders']:
-                    merged=await order_batch.gather(code,etag,batch['orders'],attempt)
+                    merged,committed=await order_batch.gather(code,etag,batch['orders'],attempt)
+                    if committed:
+                        # Read back the actual fill IDs, cash and ledger.
+                        raise SaveConflict()
                 saving=time.monotonic()
                 # When another worker already stored all our order IDs, the
                 # current snapshot contains our receipts. No second PUT.
@@ -330,10 +337,13 @@ class RoomStorage:
                 if advanced or changed:
                     saved_code,data=await asyncio.to_thread(pack,db,code)
                     await asyncio.to_thread(save_room,saved_code,data,etag)
+                    if merged:
+                        await order_batch.committed(code,etag)
                 if trading:
                     metrics=(f'fetch;dur={(fetched-started)*1000:.1f}, game;dur={(validated-fetched)*1000:.1f}, '
                              f'gather;dur={(saving-validated)*1000:.1f}, save;dur={(time.monotonic()-saving)*1000:.1f}, '
-                             f'tries;desc="{attempt+1}", batch;desc="{len(batch["orders"])+merged}"')
+                             f'tries;desc="{attempt+1}", batch;desc="{len(batch["orders"])+merged}", '
+                             f'format;desc="{len(VALIDATOR or "")}"')
                     for messages in results:
                         messages[0]['headers'].append((b'server-timing',metrics.encode()))
                 return results
