@@ -30,6 +30,7 @@ class SeparateProcesses:
 
 def run():
     os.environ['BLOB_READ_WRITE_TOKEN']=secrets.token_hex(16)
+    assert order_batch._prefix('AABBCC','W/"abc"') == order_batch._prefix('AABBCC','abc')
     cache=order_batch.CACHE=Cache()
     app.GROUPABLE=set()
     app.WRITERS=SeparateProcesses()
@@ -76,6 +77,7 @@ def run():
     print('Six servers, successful snapshot writes:',len(saves),flush=True)
     for i,result in enumerate(first):
         assert result['updates']['player']['cash']==89998
+        assert result['updates']['ranking']['rank']==1
         assert result['updates']['player']['name']==f'P{i}'
         assert result['updates']['notes'][0]['thesis']==f'개별 판단 {i}'
         assert result['updates']['orders'][0]['id']==result['order_id']

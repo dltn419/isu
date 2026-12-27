@@ -199,3 +199,18 @@ def test_existing_games_get_future_slots_without_rewriting_history(classroom,mon
     assert dates[0] > day
     if day == 14:
         assert dates[0] == 15
+
+
+def test_busy_week_does_not_hide_a_confirmed_shock(classroom):
+    c, teacher, learner = classroom
+    rid = force_plan(c, teacher, (4,))
+    for day in (1, 2, 3):
+        assert advance(c, teacher, day).is_success
+    with server.conn() as db:
+        shock = db.execute("SELECT id,sector FROM news WHERE room_id=? AND is_breaking=1", (rid,)).fetchone()
+        for i in range(9):
+            db.execute("INSERT INTO news(room_id,day,title,body,sector,kind) VALUES(?,5,?,'확인',?,'company')",
+                       (rid, f'추가 보도 {i}', shock['sector']))
+        articles = engine.earnings_evidence(db, rid, shock['sector'], 6)
+        assert articles[0]['title'] == '추가 보도 8'
+        assert shock['id'] in {article['id'] for article in articles}

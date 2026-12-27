@@ -65,10 +65,7 @@ async def _get(prefix, pid):
 def apply(peers):
     room, _ = _roster()
     added = 0
-    for peer in peers:
-        if not peer or isinstance(peer, BaseException):
-            continue
-        pid, fields = peer
+    for pid, fields in peers:
         # Only successful, authenticated /orders handlers can publish. Re-run
         # all quote, holdings, balance, evidence, clock and generation checks.
         try:
@@ -81,6 +78,13 @@ def apply(peers):
     return added
 
 
+async def _read_slots(prefix, pids):
+    packets = await asyncio.wait_for(asyncio.gather(*(
+        _get(prefix, pid) for pid in pids
+    ), return_exceptions=True), .28)
+    return [p for p in packets if p and not isinstance(p, BaseException)]
+
+
 async def gather(code, etag, orders, attempt):
     if not CACHE or not etag or not orders:
         return [], False
@@ -89,23 +93,52 @@ async def gather(code, etag, orders, attempt):
     if not (len(own) < len(ids) <= LIMIT):
         return [], False
     prefix = _prefix(code, etag)
+    others = set(ids).difference(own)
     try:
         # No cross-account dependencies for instant fills. Never import
         # another request from our own player, even across two browser tabs.
         await asyncio.wait_for(asyncio.gather(*(
-            _post(prefix + str(pid), order) for pid, order in own.items())), .22)
-        await asyncio.sleep(.090 if not attempt else .040)
-        peers = await asyncio.wait_for(asyncio.gather(*(
-            _get(prefix, pid) for pid in ids if pid not in own
-        ), return_exceptions=True), .24)
+            _post(prefix + str(pid), order) for pid, order in own.items())), .28)
+        await asyncio.sleep(.11 if not attempt else .04)
+        found = await _read_slots(prefix, others)
     except Exception:
         # A slow/unavailable cache must not prevent settlement.
         return [], False
-    found = [p for p in peers if p and not isinstance(p, BaseException)]
     if not found:
         return [], False
     # The smallest participating account should write first. Every other
     # worker can still take over if it disappears. A hint cannot prove a fill.
     if not attempt and min(p[0] for p in found) < min(own):
         return found, True
+    # A different worker may still be starting up. When a burst is almost
+    # complete, give just the missing slots one more bounded read. Never
+    # penalise a lone order or drop the peers we already received.
+    missing = others.difference(pid for pid, _ in found)
+    if not attempt and missing and len(missing) <= len(ids) // 2:
+        try:
+            await asyncio.sleep(.055)
+            found.extend(await asyncio.wait_for(_read_slots(prefix, missing), .13))
+        except Exception:
+            pass
     return found, False
+
+
+def align_ranks(responses):
+    """A grouped save has one closing ranking, even for its first fill."""
+    ranks = None
+    for messages in responses:
+        start, body = messages[0], messages[-1]
+        if start['status'] != 200 or len(messages) != 2:
+            continue
+        data = json.loads(body['body'])
+        view = data.get('updates')
+        if not view:
+            continue
+        if ranks is None:
+            with server.conn() as c:
+                room = c.execute('SELECT * FROM rooms').fetchone()
+                ranks = server.room_rankings(c, room)
+        view['ranking'] = ranks[view['player']['id']]
+        body['body'] = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()
+        start['headers'] = [(k, str(len(body['body'])).encode() if k == b'content-length' else v)
+                            for k, v in start['headers']]

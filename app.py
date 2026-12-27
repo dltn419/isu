@@ -59,9 +59,9 @@ class StoreError(Exception):
     pass
 
 
-def remember(code,payload,etag,confirmed=False):
+def remember(code,payload,etag):
     with MUTEX:
-        RECENT[code]=(payload,etag,time.monotonic(),confirmed)
+        RECENT[code]=(payload,etag,time.monotonic())
         RECENT.move_to_end(code)
         while len(RECENT)>12:
             RECENT.popitem(last=False)
@@ -154,7 +154,7 @@ def save_room(code,payload,etag):
         raise StoreError('put',result.status_code)
     new_tag=result.json().get('etag')
     if new_tag:
-        remember(code,payload,new_tag,True)
+        remember(code,payload,new_tag)
     else:
         with MUTEX:
             RECENT.pop(code,None)
@@ -360,6 +360,8 @@ class RoomStorage:
                 # current snapshot contains our receipts. No second PUT.
                 changed=bool(batch['orders']) if trading else writing and any(r[0]['status']<300 for r in results)
                 if advanced or changed:
+                    if trading and merged+len(batch['orders'])>1:
+                        await asyncio.to_thread(order_batch.align_ranks,results)
                     saved_code,data=await asyncio.to_thread(pack,db,code)
                     await asyncio.to_thread(save_room,saved_code,data,etag)
                 if trading:

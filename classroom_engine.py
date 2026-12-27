@@ -432,11 +432,15 @@ def publish_news(c, rid, day, seed, mood, assets):
 
 def earnings_evidence(c,rid,asset,day):
     # Include an old announcement if its actual operating effect belongs to this quarter.
-    return query(c,'''SELECT DISTINCT n.id,n.title FROM news n WHERE n.room_id=? AND n.sector=? AND n.day<=?
+    # A busy news week must not push a confirmed shock out of its report.
+    # Preserve chronological display and the existing two headline drivers.
+    items = query(c,'''SELECT DISTINCT n.id,n.title,n.is_breaking FROM news n WHERE n.room_id=? AND n.sector=? AND n.day<=?
                      AND n.kind IN ('company','followup','signal') AND (n.day>=? OR n.event_id IN (
                        SELECT event_id FROM operating_effects WHERE room_id=? AND asset=?
                        AND start_day<=? AND end_day>=? AND event_id IS NOT NULL))
-                     ORDER BY n.day DESC,n.id DESC LIMIT 8''', (rid,asset,day,day-5,rid,asset,day,day-5))
+                     ORDER BY n.day DESC,n.id DESC''', (rid,asset,day,day-5,rid,asset,day,day-5))
+    return [{'id':item['id'],'title':item['title']} for i,item in enumerate(items)
+            if i < 8 or item['is_breaking']]
 
 
 def release_earnings(c, rid, day, seed, assets):
