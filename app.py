@@ -49,6 +49,12 @@ class SaveConflict(Exception):
     pass
 
 
+class RoomChanged(Exception):
+    # A follower already fetched this version. Use it as the next attempt's
+    # input rather than issuing a redundant network call.
+    pass
+
+
 class StoreError(Exception):
     pass
 
@@ -227,11 +233,14 @@ class RoomStorage:
             else:
                 BATCHES[key].append(item)
         if leader:
-            lock=WRITERS[hash(code)%len(WRITERS)] if code and request.method in {'POST','PATCH'} else None
+            # A late order may still join earlier requests through the shared
+            # mailbox. Don't trap it behind another worker's network round trip.
+            serial=code and path!='/api/orders' and request.method in {'POST','PATCH'}
+            lock=WRITERS[hash(code)%len(WRITERS)] if serial else None
             acquired=False
             try:
                 if groupable:
-                    await asyncio.sleep(.022 if path=='/api/orders' else .085)
+                    await asyncio.sleep(.037 if path=='/api/orders' else .085)
                 if lock:
                     while not lock.acquire(blocking=False):
                         await asyncio.sleep(.015)
@@ -264,11 +273,15 @@ class RoomStorage:
 
     async def execute(self,group,code,path):
         global VALIDATOR
+        current=None
         for attempt in range(14):
             try:
-                return await self.run(group,code,path,attempt)
+                return await self.run(group,code,path,attempt,current)
+            except RoomChanged as e:
+                current=e.args
             except SaveConflict:
-                if attempt==1:
+                current=None
+                if attempt==3:
                     VALIDATOR=None
                 await asyncio.sleep(random.uniform(.005,.025) if path=='/api/orders'
                                     else random.uniform(.025,min(.85,.09*(attempt+1))))
@@ -293,13 +306,13 @@ class RoomStorage:
         await self.app(scope,receive,collect)
         return messages
 
-    async def run(self,group,code,path,attempt):
+    async def run(self,group,code,path,attempt,current=None):
         payload,etag=None,None
         started=time.monotonic()
         writing=group[0][0]['method'] in {'POST','PATCH'}
         trading=path=='/api/orders' and writing
         if code:
-            payload,etag=await asyncio.to_thread(fetch_room,code,path=='/api/progression' and not attempt,
+            payload,etag=current or await asyncio.to_thread(fetch_room,code,path=='/api/progression' and not attempt,
                                                    writing or attempt>0)
             if payload is None:
                 return [error('게임방을 찾을 수 없습니다.' if path in LOGIN else '로그인이 필요합니다.',
@@ -332,12 +345,14 @@ class RoomStorage:
                         deadline=time.monotonic()+2.25
                         await asyncio.sleep(.88)
                         while True:
-                            new_payload,current=await asyncio.to_thread(fetch_room,code,False,False)
-                            if not current or current.strip('"')!=etag.strip('"'):
-                                raise SaveConflict()
+                            # Use the same strong write validator for both reads.
+                            # A weak HTTP response tag can have a W/ prefix.
+                            new_payload,new_etag=await asyncio.to_thread(fetch_room,code,False,True)
+                            if new_etag!=etag:
+                                raise RoomChanged(new_payload,new_etag)
                             if time.monotonic()>=deadline:
                                 break
-                            await asyncio.sleep(.125)
+                            await asyncio.sleep(.095)
                     if peers:
                         merged=await asyncio.to_thread(order_batch.apply,peers)
                 saving=time.monotonic()
